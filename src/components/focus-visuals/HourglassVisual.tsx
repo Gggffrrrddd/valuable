@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { FocusVisualProps } from './types';
+import { isNativeApp } from '@/lib/externalLinks';
 
 interface HourglassProps extends FocusVisualProps {
   duration: number;
@@ -9,6 +10,11 @@ interface HourglassProps extends FocusVisualProps {
 
 const VIDEO_DURATION = 1799.9;
 const MASK_URL = '/visuals/hourglass/hourglass-mask-source.png';
+/** Web keeps streaming the Cloudinary copy, exactly as before. */
+const REMOTE_VIDEO_URL =
+  'https://res.cloudinary.com/r5wvbpys/video/upload/v1795694074/horglass-valuable_fk4RmdoG.mp4';
+/** The same clip, bundled with the app for offline native playback. */
+const LOCAL_VIDEO_URL = '/visuals/hourglass/hourglass.mp4';
 const MASK_ALIGNMENT = {
   x: 0.49851190476190477,
   y: 0.4999999999999999,
@@ -33,9 +39,51 @@ export default function HourglassVisual({ progress, duration, running }: Hourgla
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoEndedRef = useRef(false);
   const [loaded, setLoaded] = useState(false);
+  // If the clip cannot be read the shimmer is swapped for a calm dark
+  // placeholder instead of spinning forever.
+  const [videoFailed, setVideoFailed] = useState(false);
   const [videoEnded, setVideoEnded] = useState(false);
   const [maskDataUrl, setMaskDataUrl] = useState<string | null>(null);
   const [sessionColor] = useState(() => SESSION_COLOR_TINTS[Math.floor(Math.random() * SESSION_COLOR_TINTS.length)]);
+
+  // Native: Capacitor's WebViewLocalServer answers a Range request for a
+  // bundled asset with 206 + Content-Range, but the body is always the file
+  // from byte 0 — it never skips to the requested offset. This clip keeps its
+  // moov atom at the END, so the demuxer asks for the tail, gets the head and
+  // never parses the metadata. A Blob makes the whole file in-memory seekable,
+  // so the bundled copy plays with no re-encode and no server change (the same
+  // approach the Compete tree clip uses).
+  const nativePlatform = useMemo(() => isNativeApp(), []);
+  const [src, setSrc] = useState<string | null>(
+    nativePlatform ? null : REMOTE_VIDEO_URL,
+  );
+
+  useEffect(() => {
+    if (!nativePlatform) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const controller =
+      typeof AbortController === 'function' ? new AbortController() : null;
+    void fetch(LOCAL_VIDEO_URL, controller ? { signal: controller.signal } : undefined)
+      .then((res) =>
+        res.ok ? res.blob() : Promise.reject(new Error(String(res.status))),
+      )
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => {
+        // Unreadable asset: no load event will ever fire, so surface the
+        // existing .hourglass-unavailable fallback instead of the shimmer.
+        if (!cancelled) setVideoFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      controller?.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [nativePlatform]);
   const complete = progress >= 1;
   // Guard against a zero/invalid duration (e.g. preview or fallback renders):
   // a non-finite playbackRate throws and would crash the component.
@@ -139,7 +187,8 @@ export default function HourglassVisual({ progress, duration, running }: Hourgla
           filter: duration > 0 ? `hue-rotate(${sessionColor.hue}deg) saturate(${sessionColor.saturate})` : undefined 
         }} 
       />
-      {!loaded && <div className="hourglass-loading" />}
+      {!loaded && !videoFailed && <div className="hourglass-loading" />}
+      {videoFailed && <div className="hourglass-unavailable" />}
       <video
         ref={videoRef}
         className="hourglass-video"
@@ -148,8 +197,9 @@ export default function HourglassVisual({ progress, duration, running }: Hourgla
         preload="auto"
         muted
         playsInline
-        src="https://res.cloudinary.com/r5wvbpys/video/upload/v1795694074/horglass-valuable_fk4RmdoG.mp4"
+        src={src ?? undefined}
         onLoadedData={() => setLoaded(true)}
+        onError={() => setVideoFailed(true)}
         onEnded={handleEnded}
         aria-hidden="true"
       />
