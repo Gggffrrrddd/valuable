@@ -96,12 +96,16 @@ const DONE_AT       = 0.97;
 const MAX_RECRUIT_PER_FRAME = 6;
 
 // Pink only — [r, g, b]. Every entry sits in the 325-345° hue band (hot pink,
-// rose, magenta down to blush), so no dot can read as orange, purple, green or
-// white. Depth comes from lightness, not from new hues.
-const PALETTE: [number, number, number][] = [
-  [255, 105, 180], [255,  64, 155], [245,  82, 168], [255,  20, 128],
-  [255, 130, 195], [255, 150, 190], [230,  60, 150], [255,  95, 145],
-  [250, 120, 210], [210,  45, 125], [255, 160, 205], [245, 110, 175],
+// rose, raspberry), so no dot can read as orange, purple, green or white.
+// Two tiers: fine bright dust plus rarer deep rose motes, which layers the
+// field instead of flattens it into one-colour confetti.
+const PINK_BRIGHT: [number, number, number][] = [
+  [255, 105, 180], [255,  64, 155], [255, 130, 195],
+  [255,  20, 128], [250, 120, 210], [255, 150, 190],
+];
+const PINK_DEEP: [number, number, number][] = [
+  [215,  40, 120], [200,  38, 108], [230,  60, 150],
+  [245,  82, 168], [210,  45, 125], [185,  35, 100],
 ];
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -124,13 +128,31 @@ interface Dot {
 const rng = (a: number, b: number) => a + Math.random() * (b - a);
 const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
+/** Palette is a fixed set, so build each fillStyle string once instead of on
+ *  every dot of every frame (1,200 string allocations per frame otherwise). */
+const COLOUR_CSS = new Map<number, string>();
+function colourCss(cr: number, cg: number, cb: number): string {
+  const key = (cr << 16) | (cg << 8) | cb;
+  let css = COLOUR_CSS.get(key);
+  if (css === undefined) {
+    css = `rgb(${cr},${cg},${cb})`;
+    COLOUR_CSS.set(key, css);
+  }
+  return css;
+}
+
 function spawn(W: number, H: number, boost = 1): Dot {
-  const [cr, cg, cb] = pick(PALETTE);
+  // Sizing curve: most motes stay small, a few grow — one uniform dot size
+  // reads as confetti, a hierarchy reads like pigment suspended in light.
+  const s = Math.pow(Math.random(), 1.5);
+  const [cr, cg, cb] = pick(s > 0.62 ? PINK_DEEP : PINK_BRIGHT);
   return {
     x: rng(0, W), y: rng(0, H),
     vx: rng(-0.25, 0.25) * boost, vy: rng(-0.18, 0.1) * boost,
-    r: rng(1.2, 3.2) * boost, // doubled diameter, no halo around it
-    a: 0, ba: rng(0.35, 0.8), // flat dots need a slightly higher floor to stay pink
+    r: (0.9 + 1.5 * s) * boost, // 25% smaller than before, largest 2.4px
+    // Bigger motes carry more weight: the fine dust stays faint so the few
+    // larger rose motes read as the subject, not as noise.
+    a: 0, ba: 0.22 + 0.35 * s + 0.2 * Math.random(),
     cr, cg, cb,
     phase: 0,
     tx: 0, ty: 0,
@@ -450,7 +472,7 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     for (const d of dots) {
       if (d.phase >= 3 || d.a <= 0.008) continue;
       ctx.globalAlpha = d.a;
-      ctx.fillStyle = `rgb(${d.cr},${d.cg},${d.cb})`;
+      ctx.fillStyle = colourCss(d.cr, d.cg, d.cb);
       ctx.beginPath();
       ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
       ctx.fill();
