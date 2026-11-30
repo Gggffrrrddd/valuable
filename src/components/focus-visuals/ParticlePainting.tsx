@@ -95,14 +95,14 @@ const STAMP_ALPHA   = 0.13; // per-landing opacity
 const DONE_AT       = 0.97;
 const MAX_RECRUIT_PER_FRAME = 6;
 
-// Pink palette — [r, g, b]. One family, several depths: hot pink / rose /
-// magenta down to blush and near-white, so the dust keeps its shimmer without
-// turning into rainbow confetti.
+// Pink only — [r, g, b]. Every entry sits in the 325-345° hue band (hot pink,
+// rose, magenta down to blush), so no dot can read as orange, purple, green or
+// white. Depth comes from lightness, not from new hues.
 const PALETTE: [number, number, number][] = [
-  [255, 105, 180], [255,  64, 155], [255, 150, 205], [255,  20, 128],
-  [255, 190, 215], [240,  70, 150], [255, 120, 190], [255,  80, 120],
-  [230, 120, 220], [255, 170, 150], [255, 235, 245], [215,  40, 120],
-  [255, 140, 170], [250, 100, 220], [255, 205, 190],
+  [255, 105, 180], [255,  64, 155], [245,  82, 168], [255,  20, 128],
+  [255, 130, 195], [255, 150, 190], [230,  60, 150], [255,  95, 145],
+  [250, 120, 210], [255, 175, 215], [255, 200, 225], [210,  45, 125],
+  [255, 160, 205], [245, 110, 175], [255, 225, 240],
 ];
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -480,7 +480,13 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
       ctx.globalAlpha = d.a;
       ctx.drawImage(sprite, d.x - gr, d.y - gr, gr * 2, gr * 2);
 
-      ctx.fillStyle = `rgb(${Math.min(255, d.cr + 60)},${Math.min(255, d.cg + 60)},${Math.min(255, d.cb + 60)})`;
+      // Bright core lifted toward light pink, never toward white: the old
+      // +60-per-channel lift pushed the pale pinks to grey/white sparks, which
+      // read as "other coloured" dots on the easel.
+      const hr = (d.cr + (255 - d.cr) * 0.45) | 0;
+      const hg = (d.cg + (198 - d.cg) * 0.45) | 0;
+      const hb = (d.cb + (228 - d.cb) * 0.45) | 0;
+      ctx.fillStyle = `rgb(${hr},${hg},${hb})`;
       ctx.beginPath();
       ctx.arc(d.x, d.y, d.r * 0.6, 0, Math.PI * 2);
       ctx.fill();
