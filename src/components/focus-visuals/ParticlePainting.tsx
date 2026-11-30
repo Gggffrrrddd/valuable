@@ -65,17 +65,50 @@ export function paintRectFor(W: number, H: number): PaintRect {
 // Painting pool — sequence 1-10, round-robin per session (see mount effect).
 // 1-2 bundled (untouched, hardcoded values safe); 3-10 Cloudinary.
 // All share the exact same placement + reveal animation.
-const PAINTINGS = [
-  '/visuals/blade/paint-default.jpg', // 1 (bundled)
-  '/visuals/blade/paint-sunflower.png', // 2 (bundled)
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993074/image_3.png', // 3 (fixed: was image_3.pngv → 404)
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993086/image_4.png', // 4
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993100/image_6.png', // 5
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993114/imaeg_8.jpg', // 6
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994070/iamge_9_1_1.png', // 7
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994180/image_5_1.jpg', // 8
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994231/image_7_1.png', // 9
-  'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994451/image_10_2_-compressed.jpg', // 10
+type RGB = [number, number, number];
+
+// Every painting carries its own ink: three anchors lifted off the artwork,
+// plus the lightness its dust lives at. Bright tier = fine dust, deep tier =
+// the few larger motes, so the field belongs to that painting and never to a
+// generic colour.
+interface Painting {
+  src: string;
+  anchors: RGB[];
+  lB: number; // bright tier lightness
+  lD: number; // deep tier lightness
+}
+
+const PAINTINGS: Painting[] = [
+  // 1 — teal-green mountain castle
+  { src: '/visuals/blade/paint-default.jpg',
+    anchors: [[30, 96, 78], [58, 146, 112], [18, 66, 60]], lB: 0.58, lD: 0.36 },
+  // 2 — sunflower field
+  { src: '/visuals/blade/paint-sunflower.png',
+    anchors: [[240, 198, 96], [214, 162, 54], [255, 228, 150]], lB: 0.64, lD: 0.44 },
+  // 3 — image_3, autumn deer at golden hour
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993074/image_3.png',
+    anchors: [[246, 198, 74], [222, 152, 46], [255, 226, 132]], lB: 0.64, lD: 0.44 },
+  // 4 — image_4, crimson autumn lake
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993086/image_4.png',
+    anchors: [[222, 58, 52], [176, 34, 42], [242, 110, 76]], lB: 0.60, lD: 0.40 },
+  // 5 — image_6, peacocks
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993100/image_6.png',
+    anchors: [[22, 112, 134], [34, 158, 180], [30, 78, 150]], lB: 0.56, lD: 0.36 },
+  // 6 — imaeg_8, orange sunset beach
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791993114/imaeg_8.jpg',
+    anchors: [[242, 142, 52], [214, 104, 32], [255, 180, 96]], lB: 0.60, lD: 0.40 },
+  // 7 — iamge_9_1_1, blue vase with blossom
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994070/iamge_9_1_1.png',
+    anchors: [[56, 116, 222], [36, 88, 182], [112, 166, 244]], lB: 0.58, lD: 0.38 },
+  // 8 — image_5_1, rider on the coast (cream / sand)
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994180/image_5_1.jpg',
+    anchors: [[250, 236, 204], [236, 214, 170], [255, 246, 224]], lB: 0.78, lD: 0.56 },
+  // 9 — image_7_1, blossom and butterfly (violet)
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994231/image_7_1.png',
+    anchors: [[138, 84, 178], [104, 56, 140], [176, 120, 206]], lB: 0.60, lD: 0.40 },
+  // 10 — image_10, flamingo sunset (pink)
+  { src: 'https://res.cloudinary.com/r5wvbpys/image/upload/v1791994451/image_10_2_-compressed.jpg',
+    anchors: [[255, 105, 180], [255, 64, 155], [250, 120, 210]], lB: 0.66, lD: 0.44 },
 ];
 
 // Round-robin cursor: stores the NEXT index to show, so refresh/relogin
@@ -95,18 +128,55 @@ const STAMP_ALPHA   = 0.13; // per-landing opacity
 const DONE_AT       = 0.97;
 const MAX_RECRUIT_PER_FRAME = 6;
 
-// Pink only — [r, g, b]. Every entry sits in the 325-345° hue band (hot pink,
-// rose, raspberry), so no dot can read as orange, purple, green or white.
-// Two tiers: fine bright dust plus rarer deep rose motes, which layers the
-// field instead of flattens it into one-colour confetti.
-const PINK_BRIGHT: [number, number, number][] = [
-  [255, 105, 180], [255,  64, 155], [255, 130, 195],
-  [255,  20, 128], [250, 120, 210], [255, 150, 190],
-];
-const PINK_DEEP: [number, number, number][] = [
-  [215,  40, 120], [200,  38, 108], [230,  60, 150],
-  [245,  82, 168], [210,  45, 125], [185,  35, 100],
-];
+interface Palette { bright: RGB[]; deep: RGB[] }
+
+function rgbToHsl([r, g, b]: RGB): [number, number, number] {
+  const R = r / 255, G = g / 255, B = b / 255;
+  const max = Math.max(R, G, B), min = Math.min(R, G, B);
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d === 0) return [0, 0, l];
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === R) h = ((G - B) / d + (G < B ? 6 : 0)) * 60;
+  else if (max === G) h = ((B - R) / d + 2) * 60;
+  else h = ((R - G) / d + 4) * 60;
+  return [h, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): RGB {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = (((h % 360) + 360) % 360) / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  const [r1, g1, b1] =
+    hp < 1 ? [c, x, 0] : hp < 2 ? [x, c, 0] : hp < 3 ? [0, c, x]
+      : hp < 4 ? [0, x, c] : hp < 5 ? [x, 0, c] : [c, 0, x];
+  const m = l - c / 2;
+  return [Math.round((r1 + m) * 255), Math.round((g1 + m) * 255), Math.round((b1 + m) * 255)];
+}
+
+/** Re-lift an anchor to a target lightness, keeping its hue and enough chroma
+ *  that it still reads as colour against the near-black stage. */
+function atLightness(anchors: RGB[], l: number): RGB[] {
+  return anchors.map((a) => {
+    const [h, s] = rgbToHsl(a);
+    return hslToRgb(h, Math.max(0.42, s), l);
+  });
+}
+
+const PALETTE_CACHE = new Map<number, Palette>();
+
+function paletteFor(i: number): Palette {
+  const cached = PALETTE_CACHE.get(i);
+  if (cached) return cached;
+  const p = PAINTINGS[i];
+  const pal: Palette = {
+    bright: [...atLightness(p.anchors, p.lB), ...atLightness(p.anchors, Math.max(0.3, p.lB - 0.1))],
+    deep: [...atLightness(p.anchors, p.lD), ...atLightness(p.anchors, Math.max(0.26, p.lD - 0.08))],
+  };
+  PALETTE_CACHE.set(i, pal);
+  return pal;
+}
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -141,11 +211,11 @@ function colourCss(cr: number, cg: number, cb: number): string {
   return css;
 }
 
-function spawn(W: number, H: number, boost = 1): Dot {
+function spawn(W: number, H: number, pal: Palette, boost = 1): Dot {
   // Sizing curve: most motes stay small, a few grow — one uniform dot size
   // reads as confetti, a hierarchy reads like pigment suspended in light.
   const s = Math.pow(Math.random(), 1.5);
-  const [cr, cg, cb] = pick(s > 0.62 ? PINK_DEEP : PINK_BRIGHT);
+  const [cr, cg, cb] = pick(s > 0.62 ? pal.deep : pal.bright);
   return {
     x: rng(0, W), y: rng(0, H),
     vx: rng(-0.25, 0.25) * boost, vy: rng(-0.18, 0.1) * boost,
@@ -231,6 +301,8 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     mask: null as HTMLCanvasElement | null,
     reveal: null as HTMLCanvasElement | null,
     img: null as HTMLImageElement | null,
+    pal: null as Palette | null,
+    paintIdx: 0,
   });
 
   // ── init / resize ─────────────────────────────────────────────────────────
@@ -264,7 +336,8 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
       window.matchMedia('(pointer: coarse)').matches;
     // Capability-based (not width-based): rotated stage is wide on mobile.
     const n = coarse ? COUNT_MOBILE : COUNT_DESKTOP;
-    st.dots = Array.from({ length: n }, () => spawn(W, H, coarse ? MOBILE_PARTICLE_BOOST : 1));
+    const pal = st.pal ?? paletteFor(st.paintIdx);
+    st.dots = Array.from({ length: n }, () => spawn(W, H, pal, coarse ? MOBILE_PARTICLE_BOOST : 1));
     st.done = false; st.budget = 0; st.revealDirty = true;
     st.shown = st.progress; // resize: stay in sync, never re-ease
 
@@ -513,19 +586,21 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     const img = new Image();
     img.onload = () => { s.current.imgReady = true; s.current.revealDirty = true; };
     img.onerror = () => {
-      console.warn('[particle-painting] painting failed to load, skipping to next:', PAINTINGS[idx]);
-      breadcrumb('painting', 'load failed, skipping', { src: PAINTINGS[idx] });
+      console.warn('[particle-painting] painting failed to load, skipping to next:', PAINTINGS[idx].src);
+      breadcrumb('painting', 'load failed, skipping', { src: PAINTINGS[idx].src });
       attempts += 1;
       if (attempts >= total) return; // all failed — stay blank, never loop forever
       idx = (idx + 1) % total;
       writeIdx(idx + 1);
-      img.src = PAINTINGS[idx];
+      img.src = PAINTINGS[idx].src;
     };
-    img.src = PAINTINGS[idx];
+    s.current.paintIdx = idx;
+    s.current.pal = paletteFor(idx);
+    img.src = PAINTINGS[idx].src;
     writeIdx(idx + 1); // reserve: next session continues the sequence
     // Warm the HTTP cache for the following painting (silent, no handlers).
     const warm = new Image();
-    warm.src = PAINTINGS[(idx + 1) % total];
+    warm.src = PAINTINGS[(idx + 1) % total].src;
     s.current.img = img;
 
     init();
