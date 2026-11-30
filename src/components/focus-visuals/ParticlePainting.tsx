@@ -95,12 +95,14 @@ const STAMP_ALPHA   = 0.13; // per-landing opacity
 const DONE_AT       = 0.97;
 const MAX_RECRUIT_PER_FRAME = 6;
 
-// Vibrant multi-colour palette — [r, g, b]
+// Pink palette — [r, g, b]. One family, several depths: hot pink / rose /
+// magenta down to blush and near-white, so the dust keeps its shimmer without
+// turning into rainbow confetti.
 const PALETTE: [number, number, number][] = [
-  [255, 200,  80], [255, 140,  60], [255, 100, 120], [200, 130, 255],
-  [100, 200, 255], [130, 255, 200], [255, 220, 150], [255,  80, 180],
-  [100, 255, 255], [255, 255, 180], [220, 180, 255], [255, 160, 100],
-  [180, 255, 160], [255, 120, 200], [255, 200, 200],
+  [255, 105, 180], [255,  64, 155], [255, 150, 205], [255,  20, 128],
+  [255, 190, 215], [240,  70, 150], [255, 120, 190], [255,  80, 120],
+  [230, 120, 220], [255, 170, 150], [255, 235, 245], [215,  40, 120],
+  [255, 140, 170], [250, 100, 220], [255, 205, 190],
 ];
 
 // ─── Types ───────────────────────────────────────────────────────────────────
