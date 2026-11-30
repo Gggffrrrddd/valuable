@@ -10,9 +10,19 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
     "generate:table-placeholders": "node scripts/generate-table-placeholders.mjs",
-    "generate:butterfly-placeholders": "node scripts/generate-butterfly-placeholders.mjs"
+    "generate:butterfly-placeholders": "node scripts/generate-butterfly-placeholders.mjs",
+    "cap:sync": "npm run build && npx cap sync android",
+    "cap:open": "npx cap open android"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/browser": "^8.0.5",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/share": "^8.0.3",
+    "@capacitor/splash-screen": "^8.0.2",
+    "@capacitor/status-bar": "^8.0.4",
     "@react-three/fiber": "^8.18.0",
     "@supabase/supabase-js": "^2.57.4",
     "lucide-react": "^0.344.0",
@@ -21,6 +31,7 @@
     "three": "^0.185.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
     "@eslint/js": "^9.9.1",
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
