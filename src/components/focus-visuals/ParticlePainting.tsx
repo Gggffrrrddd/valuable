@@ -82,8 +82,8 @@ const PAINTINGS = [
 // continues the 1-10 sequence without repeating until all 10 have shown.
 const PAINT_INDEX_KEY = 'valuable-particle-painting-index';
 
-const COUNT_DESKTOP = 2400;
-const COUNT_MOBILE  = 1200;
+const COUNT_DESKTOP = 1200;
+const COUNT_MOBILE  = 900;
 /** The mobile stage is scaled down, so match desktop's on-screen particle
  *  size/motion by boosting the stage-space values a little. */
 const MOBILE_PARTICLE_BOOST = 1.35;
@@ -101,8 +101,7 @@ const MAX_RECRUIT_PER_FRAME = 6;
 const PALETTE: [number, number, number][] = [
   [255, 105, 180], [255,  64, 155], [245,  82, 168], [255,  20, 128],
   [255, 130, 195], [255, 150, 190], [230,  60, 150], [255,  95, 145],
-  [250, 120, 210], [255, 175, 215], [255, 200, 225], [210,  45, 125],
-  [255, 160, 205], [245, 110, 175], [255, 225, 240],
+  [250, 120, 210], [210,  45, 125], [255, 160, 205], [245, 110, 175],
 ];
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -113,7 +112,6 @@ interface Dot {
   r: number;
   a: number; ba: number;
   cr: number; cg: number; cb: number;
-  glow: number;
   phase: 0 | 1 | 2 | 3; // 0 ambient, 1 drift, 2 land-fade, 3 done
   tx: number; ty: number;
   age: number; lt: number;
@@ -126,38 +124,14 @@ interface Dot {
 const rng = (a: number, b: number) => a + Math.random() * (b - a);
 const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
-/** Cached soft-glow sprite per palette colour: avoids rebuilding a radial
- *  gradient for every particle on every frame (the source of mobile jank). */
-const GLOW_SPRITES = new Map<string, HTMLCanvasElement>();
-export function getGlowSprite(cr: number, cg: number, cb: number): HTMLCanvasElement {
-  const key = `${cr},${cg},${cb}`;
-  const cached = GLOW_SPRITES.get(key);
-  if (cached) return cached;
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const r = size / 2;
-  const g = ctx.createRadialGradient(r, r, 0, r, r, r);
-  g.addColorStop(0, `rgba(${cr},${cg},${cb},0.5)`);
-  g.addColorStop(0.4, `rgba(${cr},${cg},${cb},0.15)`);
-  g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, size, size);
-  GLOW_SPRITES.set(key, canvas);
-  return canvas;
-}
-
 function spawn(W: number, H: number, boost = 1): Dot {
   const [cr, cg, cb] = pick(PALETTE);
   return {
     x: rng(0, W), y: rng(0, H),
     vx: rng(-0.25, 0.25) * boost, vy: rng(-0.18, 0.1) * boost,
-    r: rng(0.6, 1.6) * boost,
-    a: 0, ba: rng(0.25, 0.7),
+    r: rng(1.2, 3.2) * boost, // doubled diameter, no halo around it
+    a: 0, ba: rng(0.35, 0.8), // flat dots need a slightly higher floor to stay pink
     cr, cg, cb,
-    glow: rng(2.5, 5) * boost,
     phase: 0,
     tx: 0, ty: 0,
     age: Math.floor(rng(0, 500)),
@@ -471,28 +445,17 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     // painting reveal under everything
     if (st.reveal) ctx.drawImage(st.reveal, 0, 0, W, H);
 
-    // particles on top (additive glow)
-    ctx.globalCompositeOperation = 'lighter';
+    // Particles on top: flat, hard-edged dots in the palette colour — no glow
+    // sprite, no halo, so nothing blooms around them. Size alone carries them.
     for (const d of dots) {
       if (d.phase >= 3 || d.a <= 0.008) continue;
-      const gr = d.r * d.glow;
-      const sprite = getGlowSprite(d.cr, d.cg, d.cb);
       ctx.globalAlpha = d.a;
-      ctx.drawImage(sprite, d.x - gr, d.y - gr, gr * 2, gr * 2);
-
-      // Bright core lifted toward light pink, never toward white: the old
-      // +60-per-channel lift pushed the pale pinks to grey/white sparks, which
-      // read as "other coloured" dots on the easel.
-      const hr = (d.cr + (255 - d.cr) * 0.45) | 0;
-      const hg = (d.cg + (198 - d.cg) * 0.45) | 0;
-      const hb = (d.cb + (228 - d.cb) * 0.45) | 0;
-      ctx.fillStyle = `rgb(${hr},${hg},${hb})`;
+      ctx.fillStyle = `rgb(${d.cr},${d.cg},${d.cb})`;
       ctx.beginPath();
-      ctx.arc(d.x, d.y, d.r * 0.6, 0, Math.PI * 2);
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.globalAlpha = 1;
     }
-    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
 
     st.raf = requestAnimationFrame(draw);
   }, [composeReveal]);
