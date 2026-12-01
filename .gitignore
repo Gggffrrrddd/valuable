@@ -21,9 +21,30 @@ dist-ssr
 *.sln
 *.sw?
 .env
+.env.*
 
 # Supabase CLI local state (versions, project refs, certs)
 supabase/.temp/
 
 # Large video - served from Cloudinary
 public/visuals/hourglass/hourglass-drain.mp4
+
+# Android (Capacitor)
+android/**/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+android/key.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+android/**/signing/
+
+# Nested copy of the project (local only, ~790 MB)
+valuable-main/
+
+# Scratch / debug output
+*logcat*.txt
+*.logcat
+
