@@ -4,15 +4,15 @@ import { getActivePalette } from './ParticlePainting';
 /**
  * Dust in the letterbox around the Particle Painting stage.
  *
- * Same dots as the ones inside the stage: same radius curve, same alpha
- * spread, same per-painting palette, same on-screen density. The difference is
- * that these stay put — they are spawned inside the visible band only, never
- * beyond the screen edge, and never wrap, so nothing ever appears to fly in
- * from outside the display. Their only motion is the same alpha fade the
- * in-stage dots have: each one breathes in and out on its own phase.
+ * Same dots as the ones inside the stage — same radius curve, same alpha
+ * spread, same per-painting palette, same on-screen density — and the same
+ * slow drift with its breathing fade. The difference is containment: dots are
+ * born inside the visible band, and they bounce off the screen edge and off
+ * the stage box instead of wrapping, so nothing ever appears to fly in from
+ * outside the display, and none of them ever drift over the painting.
  *
- * Nothing here touches the painting mask or the in-stage field.
- * Mounts only in the landscape-locked stage; desktop draws nothing.
+ * Purely decorative: no stamping, no mask writes, the in-stage field is
+ * untouched. Mounts only in the landscape-locked stage; desktop draws nothing.
  */
 
 const STAGE_W = 1366;
@@ -36,11 +36,13 @@ interface Rect { sx: number; sy: number; sw: number; sh: number }
 
 interface Dust {
   x: number; y: number;
+  vx: number; vy: number;
   r: number;
   ba: number;
   cr: number; cg: number; cb: number;
   age: number;
   pulse: number;
+  wobX: number; wobY: number;
   speed: number;
 }
 
@@ -67,7 +69,8 @@ export default function AmbientParticles({ active }: { active: boolean }) {
 
     let dust: Dust[] = [];
     let raf = 0;
-    let W = 0, H = 0, rect: Rect = { sx: 0, sy: 0, sw: 0, sh: 0 };
+    let last = 0;
+    let W = 0, H = 0, k = 1, rect: Rect = { sx: 0, sy: 0, sw: 0, sh: 0 };
     let fadeFrames = 1;
 
     const build = () => {
@@ -82,13 +85,13 @@ export default function AmbientParticles({ active }: { active: boolean }) {
 
       // Stage space → screen space, plus the same coarse-pointer boost the
       // in-stage dots get, so sizes match to the pixel.
-      const k = 1.35 * (rect.sw / STAGE_W);
+      k = 1.35 * (rect.sw / STAGE_W);
       // Screen-space density of the in-stage field: 1,200 dots over the
       // stage's on-screen box — the letterbox then reads equally thick.
       const density = COUNT_DESKTOP / (rect.sw * rect.sh);
       const surround = Math.max(0, W * H - rect.sw * rect.sh);
       const n = Math.min(MAX_DOTS, Math.round(surround * density));
-      // Fade envelope: the same ~0.02 rad/frame the in-stage dots breathe at.
+      // Fade envelope: the same 0.02 rad/frame the in-stage dots breathe at.
       fadeFrames = Math.max(1, (Math.PI * 2) / 0.02);
 
       const pal = getActivePalette();
@@ -96,8 +99,7 @@ export default function AmbientParticles({ active }: { active: boolean }) {
       let guard = 0;
       while (dust.length < n && guard < n * 24) {
         guard++;
-        // Rejection sample strictly inside the visible band: dots are born
-        // where they will stay, never off-screen.
+        // Born strictly inside the visible band — never off-screen.
         const x = rng(0, W);
         const y = rng(0, H);
         if (!outside(x, y, rect)) continue;
@@ -107,24 +109,60 @@ export default function AmbientParticles({ active }: { active: boolean }) {
         const [cr, cg, cb] = tier[Math.floor(Math.random() * tier.length)];
         dust.push({
           x, y,
+          // same ambient walk as the in-stage dots, scaled to screen space
+          vx: rng(-0.25, 0.25) * k,
+          vy: rng(-0.18, 0.1) * k,
           r: (0.9 + 1.5 * s) * k,
           ba: 0.22 + 0.35 * s + 0.2 * Math.random(),
           cr, cg, cb,
-          // start somewhere in its own cycle so the band never pops in
           age: Math.random() * fadeFrames,
           pulse: rng(0, Math.PI * 2),
+          wobX: rng(0.006, 0.018),
+          wobY: rng(0.005, 0.014),
           speed: rng(0.6, 1.4),
         });
       }
     };
 
-    const frame = () => {
+    const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       if (!W || !H) return;
+      const dt = last ? Math.min(3, Math.max(0.2, (now - last) / 16.67)) : 1;
+      last = now;
+
       ctx.clearRect(0, 0, W, H);
+      const pad = Math.max(1, 2 * k);
+      const r = rect;
+
       for (let i = 0; i < dust.length; i++) {
         const d = dust[i];
-        d.age += d.speed;
+        d.age += dt;
+        const sin1 = Math.sin(d.age * d.wobX + d.pulse);
+        const cos1 = Math.cos(d.age * d.wobY + d.pulse);
+
+        // identical walk to the in-stage ambient dots
+        d.x += (d.vx + sin1 * 0.15 * k) * d.speed * dt;
+        d.y += (d.vy + cos1 * 0.10 * k) * d.speed * dt;
+
+        // Bounce off the screen edge — never wrap, so no dot teleports in
+        // from outside the display.
+        if (d.x < pad) { d.x = pad; d.vx = Math.abs(d.vx); }
+        if (d.x > W - pad) { d.x = W - pad; d.vx = -Math.abs(d.vx); }
+        if (d.y < pad) { d.y = pad; d.vy = Math.abs(d.vy); }
+        if (d.y > H - pad) { d.y = H - pad; d.vy = -Math.abs(d.vy); }
+
+        // Bounce off the stage box too: deflect out along the nearest face so
+        // the dots glide around the canvas instead of crossing it.
+        const l = d.x - r.sx, rr = r.sx + r.sw - d.x;
+        const t = d.y - r.sy, b = r.sy + r.sh - d.y;
+        if (l > -pad && rr > -pad && t > -pad && b > -pad) {
+          const m = Math.min(l, rr, t, b);
+          if (m === l) { d.x = r.sx - pad; d.vx = -Math.abs(d.vx); }
+          else if (m === rr) { d.x = r.sx + r.sw + pad; d.vx = Math.abs(d.vx); }
+          else if (m === t) { d.y = r.sy - pad; d.vy = -Math.abs(d.vy); }
+          else { d.y = r.sy + r.sh + pad; d.vy = Math.abs(d.vy); }
+        }
+
         // identical fade to the in-stage dust
         const a = d.ba * (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(d.age * 0.02 + d.pulse)));
         if (a <= 0.01) continue;
