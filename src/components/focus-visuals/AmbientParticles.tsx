@@ -58,7 +58,7 @@ function outsideDistance(x: number, y: number, r: Rect): number {
   return Math.hypot(dx, dy);
 }
 
-function spawn(W: number, H: number, r: Rect, boost: number): Dot {
+function spawn(W: number, H: number, r: Rect, k: number): Dot {
   // Rejection sample into the surround; the stage covers most of the centre,
   // so a dozen tries is plenty and a band fallback guarantees an answer.
   let x = 0, y = 0;
@@ -86,9 +86,9 @@ function spawn(W: number, H: number, r: Rect, boost: number): Dot {
   ];
   return {
     x, y,
-    vx: rng(-0.25, 0.25) * boost,
-    vy: rng(-0.18, 0.1) * boost,
-    r: (0.9 + 1.5 * s) * boost,
+    vx: rng(-0.25, 0.25) * k,
+    vy: rng(-0.18, 0.1) * k,
+    r: (0.9 + 1.5 * s) * k,
     a: 0,
     ba: 0.22 + 0.35 * s + 0.2 * Math.random(),
     cr, cg, cb,
@@ -106,7 +106,10 @@ export default function AmbientParticles({ active }: { active: boolean }) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const coarseBoost = 1.35;
+    /** Stage-space values are scaled by the contain-fit factor, so a dot
+     *  outside the stage matches the on-screen size and speed of one inside. */
+    let k = 1;
+    let edgeFade = EDGE_FADE;
     let W = 0, H = 0, rect: Rect = { sx: 0, sy: 0, sw: 0, sh: 0 };
     let dots: Dot[] = [];
     let raf = 0;
@@ -123,9 +126,13 @@ export default function AmbientParticles({ active }: { active: boolean }) {
       canvas.height = H * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       rect = stageRect(W, H);
+      // Same 1.35 coarse-pointer boost the in-stage field uses, then the
+      // stage's own scale — otherwise the outside dust reads ~2× larger.
+      k = 1.35 * (rect.sw / STAGE_W);
+      edgeFade = Math.max(16, EDGE_FADE * (rect.sw / STAGE_W));
       const surround = Math.max(0, W * H - rect.sw * rect.sh);
       const n = Math.min(MAX_DOTS, Math.round(surround * DENSITY * 1.05));
-      dots = Array.from({ length: n }, () => spawn(W, H, rect, coarseBoost));
+      dots = Array.from({ length: n }, () => spawn(W, H, rect, k));
       // start mid-life so the field does not pop in at once
       dots.forEach((d) => { d.a = d.ba * Math.random(); });
     };
@@ -146,25 +153,25 @@ export default function AmbientParticles({ active }: { active: boolean }) {
         const dx = cx - d.x;
         const dy = cy - d.y;
         const len = Math.hypot(dx, dy) || 1;
-        const pull = 0.006 * dt;
+        const pull = 0.006 * k * dt;
         d.vx += (dx / len) * pull;
         d.vy += (dy / len) * pull;
         // Speed cap keeps the outer field calm instead of whipping inward.
         const sp = Math.hypot(d.vx, d.vy);
-        const cap = 0.55;
+        const cap = 0.55 * k;
         if (sp > cap) { d.vx = (d.vx / sp) * cap; d.vy = (d.vy / sp) * cap; }
         d.x += d.vx * dt;
         d.y += d.vy * dt;
 
         const edge = outsideDistance(d.x, d.y, rect);
         if (edge <= 0 || d.x < -20 || d.y < -20 || d.x > W + 20 || d.y > H + 20) {
-          const next = spawn(W, H, rect, coarseBoost);
+          const next = spawn(W, H, rect, k);
           dots[i] = next;
           continue;
         }
 
         // Fade in on spawn, dissolve into the canvas edge.
-        const target = d.ba * Math.min(1, edge / EDGE_FADE);
+        const target = d.ba * Math.min(1, edge / edgeFade);
         d.a += (target - d.a) * Math.min(1, 0.12 * dt);
 
         ctx.globalAlpha = d.a;
