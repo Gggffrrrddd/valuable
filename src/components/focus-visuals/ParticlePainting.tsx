@@ -178,6 +178,21 @@ function paletteFor(i: number): Palette {
   return pal;
 }
 
+/** Palette of the painting currently on the easel, for sibling layers that
+ *  must match it without duplicating the round-robin bookkeeping. */
+let ACTIVE_PALETTE: Palette | null = null;
+
+export function getActivePalette(): Palette {
+  if (ACTIVE_PALETTE) return ACTIVE_PALETTE;
+  try {
+    const total = PAINTINGS.length;
+    const raw = parseInt(localStorage.getItem(PAINT_INDEX_KEY) ?? '0', 10) || 0;
+    return paletteFor(((raw % total) + total) % total);
+  } catch {
+    return paletteFor(0);
+  }
+}
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 interface Dot {
@@ -596,6 +611,7 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     };
     s.current.paintIdx = idx;
     s.current.pal = paletteFor(idx);
+    ACTIVE_PALETTE = s.current.pal;
     img.src = PAINTINGS[idx].src;
     writeIdx(idx + 1); // reserve: next session continues the sequence
     // Warm the HTTP cache for the following painting (silent, no handlers).
