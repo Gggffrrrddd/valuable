@@ -4,14 +4,14 @@ import { getActivePalette } from './ParticlePainting';
 /**
  * Letterbox dust for the Particle Painting.
  *
- * The stage itself only covers the middle of a phone screen in landscape lock;
- * everything around it stayed empty black. This layer fills that surround with
- * the same dust as the painting, at the same density, drifting toward the
- * canvas and vanishing at its edge — so the whole screen reads as one field
- * while only the stage's own particles ever stamp the reveal.
+ * The stage only covers the middle of a phone screen in landscape lock;
+ * everything around it stayed empty. This layer fills that surround with the
+ * same dust as the painting — same size, same density, same motion — so the
+ * whole screen reads as one field. Dots float like the in-stage ones, then
+ * drift to the canvas and dissolve at its edge, exactly like the dots that
+ * land on the painting, but they never stamp the reveal mask.
  *
- * Never touches the mask: purely decorative, capped, and skipped entirely
- * outside the landscape-locked stage (desktop layout stays byte-identical).
+ * Skipped entirely outside the landscape-locked stage (desktop unchanged).
  */
 
 const STAGE_W = 1366;
@@ -20,8 +20,10 @@ const STAGE_H = 768;
 const DENSITY = 1200 / (STAGE_W * STAGE_H);
 const MAX_DOTS = 900;
 const LOCKED_MEDIA = '(pointer: coarse) and (max-width: 1023.5px)';
-/** Distance over which a dot dissolves as it reaches the canvas edge (px). */
+/** Distance over which a travelling dot dissolves at the canvas edge (px). */
 const EDGE_FADE = 42;
+/** In-stage field recruits at most 6 dots per frame out of 1,200. */
+const RECRUIT_PER_FRAME = 6;
 
 interface Dot {
   x: number; y: number;
@@ -29,6 +31,12 @@ interface Dot {
   r: number;
   a: number; ba: number;
   cr: number; cg: number; cb: number;
+  age: number;
+  wobX: number; wobY: number;
+  speed: number; pulse: number;
+  phase: 0 | 1 | 2;
+  tx: number; ty: number;
+  lt: number;
 }
 
 const rng = (a: number, b: number) => a + Math.random() * (b - a);
@@ -51,7 +59,6 @@ function stageRect(W: number, H: number): Rect {
   return { sx: (W - sw) / 2, sy: (H - sh) / 2, sw, sh };
 }
 
-/** Distance from a point to the stage box, 0 once it is inside. */
 function outsideDistance(x: number, y: number, r: Rect): number {
   const dx = Math.max(r.sx - x, x - (r.sx + r.sw), 0);
   const dy = Math.max(r.sy - y, y - (r.sy + r.sh), 0);
@@ -81,17 +88,25 @@ function spawn(W: number, H: number, r: Rect, k: number): Dot {
 
   const pal = getActivePalette();
   const s = Math.pow(Math.random(), 1.5);
-  const [cr, cg, cb] = (s > 0.62 ? pal.deep : pal.bright)[
-    Math.floor(Math.random() * (s > 0.62 ? pal.deep : pal.bright).length)
-  ];
+  const tier = s > 0.62 ? pal.deep : pal.bright;
+  const [cr, cg, cb] = tier[Math.floor(Math.random() * tier.length)];
   return {
     x, y,
+    // Identical ambient drift to the in-stage dots, scaled to screen space.
     vx: rng(-0.25, 0.25) * k,
     vy: rng(-0.18, 0.1) * k,
     r: (0.9 + 1.5 * s) * k,
     a: 0,
     ba: 0.22 + 0.35 * s + 0.2 * Math.random(),
     cr, cg, cb,
+    age: Math.floor(Math.random() * 600),
+    wobX: rng(0.006, 0.018),
+    wobY: rng(0.005, 0.014),
+    speed: rng(0.6, 1.4) * k,
+    pulse: rng(0, Math.PI * 2),
+    phase: 0,
+    tx: 0, ty: 0,
+    lt: 0,
   };
 }
 
@@ -115,8 +130,6 @@ export default function AmbientParticles({ active }: { active: boolean }) {
     let raf = 0;
     let last = 0;
 
-    const colour = (d: Dot) => `rgb(${d.cr},${d.cg},${d.cb})`;
-
     const init = () => {
       W = canvas.clientWidth;
       H = canvas.clientHeight;
@@ -131,9 +144,9 @@ export default function AmbientParticles({ active }: { active: boolean }) {
       k = 1.35 * (rect.sw / STAGE_W);
       edgeFade = Math.max(16, EDGE_FADE * (rect.sw / STAGE_W));
       const surround = Math.max(0, W * H - rect.sw * rect.sh);
-      const n = Math.min(MAX_DOTS, Math.round(surround * DENSITY * 1.05));
+      const n = Math.min(MAX_DOTS, Math.round(surround * DENSITY));
       dots = Array.from({ length: n }, () => spawn(W, H, rect, k));
-      // start mid-life so the field does not pop in at once
+      // Start mid-life so the field does not pop in all at once.
       dots.forEach((d) => { d.a = d.ba * Math.random(); });
     };
 
@@ -144,38 +157,57 @@ export default function AmbientParticles({ active }: { active: boolean }) {
       last = now;
 
       ctx.clearRect(0, 0, W, H);
-      const cx = rect.sx + rect.sw / 2;
-      const cy = rect.sy + rect.sh / 2;
+
+      // Same recruitment trickle as the stage: a fixed number per frame,
+      // scaled by how many dots this layer actually has.
+      let recruit = Math.max(1, Math.round(RECRUIT_PER_FRAME * (dots.length / 1200)));
 
       for (let i = 0; i < dots.length; i++) {
         const d = dots[i];
-        // Gentle inward pull: the dust reads as being drawn into the canvas.
-        const dx = cx - d.x;
-        const dy = cy - d.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const pull = 0.006 * k * dt;
-        d.vx += (dx / len) * pull;
-        d.vy += (dy / len) * pull;
-        // Speed cap keeps the outer field calm instead of whipping inward.
-        const sp = Math.hypot(d.vx, d.vy);
-        const cap = 0.55 * k;
-        if (sp > cap) { d.vx = (d.vx / sp) * cap; d.vy = (d.vy / sp) * cap; }
-        d.x += d.vx * dt;
-        d.y += d.vy * dt;
+        d.age += dt;
+        const sin1 = Math.sin(d.age * d.wobX + d.pulse);
+        const cos1 = Math.cos(d.age * d.wobY + d.pulse);
 
-        const edge = outsideDistance(d.x, d.y, rect);
-        if (edge <= 0 || d.x < -20 || d.y < -20 || d.x > W + 20 || d.y > H + 20) {
-          const next = spawn(W, H, rect, k);
-          dots[i] = next;
-          continue;
+        if (d.phase === 0) {
+          // Identical to the in-stage ambient motion.
+          d.x += (d.vx + sin1 * 0.15 * k) * d.speed * dt;
+          d.y += (d.vy + cos1 * 0.10 * k) * d.speed * dt;
+          d.a = d.ba * (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(d.age * 0.02 + d.pulse)));
+          if (d.x < -10) d.x = W + 10;
+          if (d.x > W + 10) d.x = -10;
+          if (d.y < -10) d.y = H + 10;
+          if (d.y > H + 10) d.y = -10;
+
+          if (recruit > 0 && Math.random() < 0.5) {
+            d.phase = 1;
+            // Aim inside the canvas, like the dots that land on the painting.
+            d.tx = rng(rect.sx, rect.sx + rect.sw);
+            d.ty = rng(rect.sy, rect.sy + rect.sh);
+            recruit--;
+          }
+        } else if (d.phase === 1) {
+          const dx = d.tx - d.x, dy = d.ty - d.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          // Same slow floating approach as the in-stage drift.
+          const spd = Math.max(0.5 * k, dist * 0.012);
+          d.x += (dx / dist) * spd * dt + sin1 * 0.45 * k;
+          d.y += (dy / dist) * spd * dt + cos1 * 0.35 * k;
+          d.a = Math.min(0.95, d.a + 0.012 * dt);
+
+          const edge = outsideDistance(d.x, d.y, rect);
+          if (edge < edgeFade) d.a *= Math.max(0, edge / edgeFade);
+          if (edge <= 2 || dist < 3) { d.phase = 2; d.lt = 40; }
+        } else {
+          d.a *= 0.94;
+          d.x += sin1 * 0.1 * k;
+          d.y += cos1 * 0.1 * k;
+          d.lt -= dt;
+          if (d.lt <= 0) { dots[i] = spawn(W, H, rect, k); continue; }
         }
 
-        // Fade in on spawn, dissolve into the canvas edge.
-        const target = d.ba * Math.min(1, edge / edgeFade);
-        d.a += (target - d.a) * Math.min(1, 0.12 * dt);
-
+        if (d.a <= 0.01) continue;
         ctx.globalAlpha = d.a;
-        ctx.fillStyle = colour(d);
+        ctx.fillStyle = `rgb(${d.cr},${d.cg},${d.cb})`;
         ctx.beginPath();
         ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
         ctx.fill();
