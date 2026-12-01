@@ -125,9 +125,7 @@ const MOBILE_PARTICLE_BOOST = 1.35;
 // saturating white after the first few hundred landings.
 const LAND_RADIUS   = 12;   // px, screen space
 const STAMP_ALPHA   = 0.13; // per-landing opacity
-const DONE_AT       = 0.995; // only stragglers — the field empties on pace
-const LATE_AT       = 0.98;  // reserve starts landing in the last 2% of the session
-const HOLD_BACK     = 0.08;  // share of the field kept floating for that finale
+const DONE_AT       = 0.97;
 const MAX_RECRUIT_PER_FRAME = 6;
 
 interface Palette { bright: RGB[]; deep: RGB[] }
@@ -457,24 +455,13 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     // so landings track the clock instead of bursting mid-session.
     const total = dots.length;
     const dur = st.duration > 0 ? st.duration : 1500;
-    // A slice of the field is held back so the canvas is still visibly being
-    // painted in the closing seconds instead of going quiet early: the paced
-    // share lands over the first 98% of the session, the reserve sweeps in
-    // over the last 2%, and nothing is left floating at 00:00.
-    const reserve = Math.floor(total * HOLD_BACK);
-    const paced = total - reserve;
-    const target = prog < LATE_AT
-      ? (prog / LATE_AT) * paced
-      : paced + ((prog - LATE_AT) / (1 - LATE_AT)) * reserve;
-    const rate = paced / Math.max(1, dur * LATE_AT); // paced particles per second
+    const rate = total / dur; // particles per second
     if (st.running) {
       st.budget = Math.min(rate * 5, st.budget + rate * dt); // cap 5s worth
     }
+    const target = prog * total;
     const catchup = Math.max(0, target - st.landed);
-    // The reserve arrives in a burst, so it bypasses the (slower) budget.
-    let recruit = prog >= LATE_AT
-      ? Math.min(catchup, MAX_RECRUIT_PER_FRAME)
-      : Math.min(Math.floor(st.budget), catchup, MAX_RECRUIT_PER_FRAME);
+    let recruit = Math.min(Math.floor(st.budget), catchup, MAX_RECRUIT_PER_FRAME);
     // NOTE: budget is consumed per actual recruitment inside the loop,
     // not here — so paused frames never waste budget.
 

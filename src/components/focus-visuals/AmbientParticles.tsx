@@ -5,14 +5,13 @@ import { getActivePalette } from './ParticlePainting';
  * Dust in the letterbox around the Particle Painting stage.
  *
  * Same dots as the ones inside the stage — radius curve, alpha spread,
- * per-painting palette, on-screen density — and the same life: they float with
- * the sine wobble and breathing alpha, then land on the canvas and fade out.
- *
- * The population is finite and paced by the session, exactly like the in-stage
- * field: as the clock runs down, more of them have landed, and by 00:00 there
- * is nothing left in the band. Nothing respawns, nothing wraps, and nothing is
- * ever born off-screen, so no dot appears to arrive from beyond the display.
- * They never stamp the reveal either — the painting is untouched.
+ * per-painting palette, on-screen density — and the same lifecycle: they float
+ * with a gentle sine wobble and a breathing alpha, then a trickle of them
+ * breaks off, floats to the canvas and dissolves into its edge, exactly like
+ * the dots that land on the painting. The difference is that these never
+ * stamp the reveal, bounce off the screen edge instead of wrapping, and
+ * respawn inside the visible band — so nothing ever appears to fly in from
+ * outside the display, and none of them cross onto the painting.
  *
  * Mounts only in the landscape-locked stage; desktop draws nothing.
  */
@@ -21,14 +20,10 @@ const STAGE_W = 1366;
 const STAGE_H = 768;
 /** The in-stage field's own count, used to reproduce its screen density. */
 const COUNT_DESKTOP = 1200;
-/** The letterbox reads a touch denser than the stage, so trim it slightly. */
-const DENSITY_SCALE = 0.85;
-const MAX_DOTS = 800;
+const MAX_DOTS = 900;
 const LOCKED_MEDIA = '(pointer: coarse) and (max-width: 1023.5px)';
-/** Same 6-of-1,200-per-frame trickle the in-stage field uses. */
+/** In-stage field recruits at most 6 of 1,200 dots per frame. */
 const RECRUIT_PER_FRAME = 6;
-/** Everything left in the band flies in over the last ~2% of the session. */
-const FLURRY_AT = 0.98;
 
 const rng = (a: number, b: number) => a + Math.random() * (b - a);
 
@@ -65,14 +60,12 @@ function stageRect(W: number, H: number): Rect {
   return { sx: (W - sw) / 2, sy: (H - sh) / 2, sw, sh };
 }
 
-function outside(x: number, y: number, r: Rect): boolean {
-  return x < r.sx || x > r.sx + r.sw || y < r.sy || y > r.sy + r.sh;
+function outside(x: number, y: number, r: Rect, pad = 0): boolean {
+  return x < r.sx - pad || x > r.sx + r.sw + pad || y < r.sy - pad || y > r.sy + r.sh + pad;
 }
 
-export default function AmbientParticles({ active, progress }: { active: boolean; progress: number }) {
+export default function AmbientParticles({ active }: { active: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const progressRef = useRef(progress);
-  progressRef.current = progress;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -81,20 +74,19 @@ export default function AmbientParticles({ active, progress }: { active: boolean
     if (!ctx) return;
 
     let dust: Dust[] = [];
-    let alive = 0;          // dots still in the band
-    let landed = 0;         // dots that have reached the canvas this session
     let raf = 0;
     let last = 0;
     let W = 0, H = 0, k = 1, rect: Rect = { sx: 0, sy: 0, sw: 0, sh: 0 };
     let fadeFrames = 1;
 
+    /** A dot is born inside the visible band, never off-screen. */
     const make = (): Dust => {
-      // Born inside the visible band, never off-screen.
       let x = 0, y = 0;
       for (let i = 0; i < 24; i++) {
         x = rng(0, W);
         y = rng(0, H);
-        if (outside(x, y, rect)) break;
+        if (!outside(x, y, rect, 0)) continue;
+        break;
       }
       const s = Math.pow(Math.random(), 1.5);
       const pal = getActivePalette();
@@ -102,6 +94,7 @@ export default function AmbientParticles({ active, progress }: { active: boolean
       const [cr, cg, cb] = tier[Math.floor(Math.random() * tier.length)];
       return {
         x, y,
+        // same ambient walk as the in-stage dots, scaled to screen space
         vx: rng(-0.25, 0.25) * k,
         vy: rng(-0.18, 0.1) * k,
         r: (0.9 + 1.5 * s) * k,
@@ -132,20 +125,15 @@ export default function AmbientParticles({ active, progress }: { active: boolean
       // Stage space → screen space, plus the same coarse-pointer boost the
       // in-stage dots get, so sizes match to the pixel.
       k = 1.35 * (rect.sw / STAGE_W);
-      const density = (COUNT_DESKTOP / (rect.sw * rect.sh)) * DENSITY_SCALE;
+      // Screen-space density of the in-stage field: 1,200 dots over the
+      // stage's on-screen box — the letterbox then reads equally thick.
+      const density = COUNT_DESKTOP / (rect.sw * rect.sh);
       const surround = Math.max(0, W * H - rect.sw * rect.sh);
       const n = Math.min(MAX_DOTS, Math.round(surround * density));
       fadeFrames = Math.max(1, (Math.PI * 2) / 0.02);
-      if (n <= 0) { dust = []; alive = 0; landed = 0; return; }
-
+      if (n <= 0) { dust = []; return; }
       dust = Array.from({ length: n }, make);
-      // Resume mid-session without a burst: the dots the clock says have
-      // already landed are simply not there.
-      const p = Math.min(1, Math.max(0, progressRef.current));
-      landed = Math.round(p * n);
-      alive = n - landed;
-      const keep = Math.min(n, alive);
-      dust = dust.slice(0, keep);
+      // start mid-life so the band never pops in at once
       dust.forEach((d) => { d.a = d.ba * rng(0.3, 1); });
     };
 
@@ -158,15 +146,9 @@ export default function AmbientParticles({ active, progress }: { active: boolean
       ctx.clearRect(0, 0, W, H);
       const pad = Math.max(1, 2 * k);
       const r = rect;
-      const p = Math.min(1, Math.max(0, progressRef.current));
 
-      // Pace by the clock: by 00:00 every dot must have landed, and the last
-      // 2% of the session sweeps whatever is left.
-      const target = p * (landed + alive);
-      const flurry = p >= FLURRY_AT;
-      let recruit = flurry
-        ? Math.max(2, Math.ceil(alive / 24))
-        : Math.min(RECRUIT_PER_FRAME, Math.max(0, Math.floor(target) - landed));
+      // Same trickle as the stage: a few dots per frame head for the canvas.
+      let recruit = Math.max(1, Math.round(RECRUIT_PER_FRAME * (dust.length / 1200)));
 
       for (let i = 0; i < dust.length; i++) {
         const d = dust[i];
@@ -200,6 +182,7 @@ export default function AmbientParticles({ active, progress }: { active: boolean
 
           if (recruit > 0 && Math.random() < 0.5) {
             recruit--;
+            // Aim at the canvas edge, like a dot that is about to land.
             const edge = Math.floor(Math.random() * 4);
             if (edge === 0) { d.tx = rng(r.sx, r.sx + r.sw); d.ty = r.sy; }
             else if (edge === 1) { d.tx = rng(r.sx, r.sx + r.sw); d.ty = r.sy + r.sh; }
@@ -210,16 +193,22 @@ export default function AmbientParticles({ active, progress }: { active: boolean
         } else if (d.phase === 1) {
           const dx = d.tx - d.x, dy = d.ty - d.y;
           const dist = Math.hypot(dx, dy) || 1;
-          const spd = Math.max(0.55 * k, dist * 0.016);
+          // same slow floating approach the in-stage drift uses
+          const spd = Math.max(0.5 * k, dist * 0.012);
           d.x += (dx / dist) * spd * dt + sin1 * 0.45 * k;
           d.y += (dy / dist) * spd * dt + cos1 * 0.35 * k;
           d.a = Math.min(0.95, d.a + 0.012 * dt);
-          if (dist < 4) { d.phase = 2; d.lt = 34; landed++; alive--; }
+          if (dist < 4) { d.phase = 2; d.lt = 40; }
         } else {
-          // land-fade: dissolve into the canvas edge like a stamped dot
-          d.a *= Math.pow(0.9, dt);
+          // land-fade into the canvas edge, then a fresh dot inside the band
+          d.a *= Math.pow(0.94, dt);
           d.lt -= dt;
-          if (d.lt <= 0 || d.a <= 0.02) continue;
+          if (d.lt <= 0) {
+            const next = make();
+            next.a = 0;
+            dust[i] = next;
+            continue;
+          }
         }
 
         if (d.a <= 0.01) continue;
