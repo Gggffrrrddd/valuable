@@ -920,9 +920,12 @@ export default function FocusTimer({
                       depth={SOLAR_DEPTH}
                     />
                   </BladeStage>
-                  {/* Letterbox dust: same dots, breathing fade only, never
-                      entering from beyond the screen edge. */}
-                  <AmbientParticles active={phase === "focus" || phase === "paused"} />
+                  <AmbientParticles
+                    active={phase === "focus" || phase === "paused"}
+                    running={phase === "focus"}
+                    progress={progress}
+                    duration={activeDurationSeconds}
+                  />
                 </>
               ) : (
                 <FocusVisual

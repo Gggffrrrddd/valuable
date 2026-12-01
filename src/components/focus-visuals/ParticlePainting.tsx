@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { breadcrumb } from '@/lib/telemetry';
+import { deadlineStep, particleDepartedFraction } from './particleTiming';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 //
@@ -125,7 +126,6 @@ const MOBILE_PARTICLE_BOOST = 1.35;
 // saturating white after the first few hundred landings.
 const LAND_RADIUS   = 12;   // px, screen space
 const STAMP_ALPHA   = 0.13; // per-landing opacity
-const DONE_AT       = 0.97;
 const MAX_RECRUIT_PER_FRAME = 6;
 
 interface Palette { bright: RGB[]; deep: RGB[] }
@@ -308,7 +308,6 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     duration: 0,
     landed: 0,
     budget: 0,          // time-paced recruitment budget (particles)
-    done: false,        // finale flurry fired
     wash: 0,            // base-wash level applied so far (max-so-far)
     shown: 0,           // smoothed progress (eases toward raw progress)
     imgReady: false,
@@ -333,10 +332,10 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     const W = c.clientWidth, H = c.clientHeight;
     if (W < 1 || H < 1) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const st = s.current;
+    if (st.W === W && st.H === H && st.mask && st.reveal && c.width === Math.floor(W * dpr) && c.height === Math.floor(H * dpr)) return;
     c.width = W * dpr; c.height = H * dpr;
     c.getContext('2d')?.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    const st = s.current;
     st.W = W; st.H = H;
 
     // fresh offscreens
@@ -354,7 +353,7 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     const n = coarse ? COUNT_MOBILE : COUNT_DESKTOP;
     const pal = st.pal ?? paletteFor(st.paintIdx);
     st.dots = Array.from({ length: n }, () => spawn(W, H, pal, coarse ? MOBILE_PARTICLE_BOOST : 1));
-    st.done = false; st.budget = 0; st.revealDirty = true;
+    st.budget = 0; st.revealDirty = true;
     st.shown = st.progress; // resize: stay in sync, never re-ease
 
     // pre-fill: keep reveal in sync with current progress across resizes —
@@ -374,13 +373,13 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
         applyWash(mc, pr0, w0);
       }
     }
-    const pre = Math.floor(st.progress * n);
+    const pre = Math.floor(st.progress <= 0 ? 0 : particleDepartedFraction(st.progress, st.duration) * n);
     if (mc && pre > 0) {
       for (let i = 0; i < pre; i++) stamp(mc, rng(zx - zhw, zx + zhw), rng(zy - zhh, zy + zhh));
-      for (let i = 0; i < pre && i < st.dots.length; i++) {
-        const d = st.dots[Math.floor(Math.random() * st.dots.length)];
-        if (d.phase === 0) { d.phase = 3; d.a = 0; }
-      }
+    }
+    for (let i = 0; i < pre; i++) {
+      st.dots[i].phase = 3;
+      st.dots[i].a = 0;
     }
     st.landed = pre;
     // NOTE: no instant fill here — the base wash already encodes the
@@ -450,18 +449,23 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     const zx = pz.x + pz.w / 2, zy = pz.y + pz.h / 2;
     const zhw = pz.w / 2, zhh = pz.h / 2;
 
-    // ── time-paced recruitment ──
-    // rate spreads ALL particles evenly across the whole session duration,
-    // so landings track the clock instead of bursting mid-session.
+    // ── shared clock-paced recruitment ──
+    // Outer dust uses the same schedule; count departing dots, not just arrivals.
     const total = dots.length;
     const dur = st.duration > 0 ? st.duration : 1500;
     const rate = total / dur; // particles per second
     if (st.running) {
       st.budget = Math.min(rate * 5, st.budget + rate * dt); // cap 5s worth
     }
-    const target = prog * total;
-    const catchup = Math.max(0, target - st.landed);
-    let recruit = Math.min(Math.floor(st.budget), catchup, MAX_RECRUIT_PER_FRAME);
+    const departed = dots.reduce((count, d) => count + (d.phase === 0 ? 0 : 1), 0);
+    const target = Math.floor(particleDepartedFraction(raw, dur) * total);
+    // Target counts travelling dots too. During the finale bypass the normal
+    // budget so the remaining particles have time to reach the canvas.
+    const remaining = Math.max(0, (1 - raw) * dur);
+    const catchup = Math.max(0, target - departed);
+    let recruit = st.running
+      ? Math.min(catchup, remaining <= 10 ? total : Math.min(Math.floor(st.budget), MAX_RECRUIT_PER_FRAME))
+      : 0;
     // NOTE: budget is consumed per actual recruitment inside the loop,
     // not here — so paused frames never waste budget.
 
@@ -494,19 +498,24 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
         // slow floating approach — taire hue canvas tak (~1.5s travel),
         // never a fast dart. Wobble keeps it organic.
-        const spd = Math.max(0.5, dist * 0.012);
-        d.x += (dx / dist) * spd + sin1 * 0.45;
-        d.y += (dy / dist) * spd + cos1 * 0.35;
-        d.a = Math.min(0.95, d.a + 0.012);
+        const step = st.running ? deadlineStep(raw, dur, dt) : 0;
+        const spd = st.running ? Math.min(dist, Math.max(0.5, dist * 0.012, dist * step)) : 0;
+        const wobble = step > 0.05 ? 0 : 1;
+        if (st.running) {
+          d.x += (dx / dist) * spd + sin1 * 0.45 * wobble;
+          d.y += (dy / dist) * spd + cos1 * 0.35 * wobble;
+          d.a = Math.min(0.95, d.a + 0.012);
+        }
 
-        if (dist < 5) {
+        if (st.running && (dist < 5 || spd >= dist)) {
+          d.x = d.tx; d.y = d.ty;
           d.phase = 2; d.lt = 50;
           st.landed++;
           if (mc) { stamp(mc, d.tx, d.ty); st.revealDirty = true; }
         }
-      } else if (d.phase === 2) {
+      } else if (d.phase === 2 && st.running) {
         d.a *= 0.94;
-        if (--d.lt <= 0) { d.phase = 3; d.a = 0; }
+        if (--d.lt <= 0 || remaining <= 0) { d.phase = 3; d.a = 0; }
       }
     }
 
@@ -526,20 +535,6 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
           st.wash = wTarget;
         }
         st.revealDirty = true;
-      }
-    }
-
-    // ── finale flurry: EVERY remaining particle lands, none left floating ──
-    // (No mask fill here — the wash ramp already completes the reveal
-    // gradually, so there is no last-second pop.)
-    if (prog >= DONE_AT && !st.done) {
-      st.done = true;
-      for (const d of dots) {
-        if (d.phase === 0) {
-          d.phase = 1;
-          d.tx = rng(zx - zhw, zx + zhw);
-          d.ty = rng(zy - zhh, zy + zhh);
-        }
       }
     }
 
