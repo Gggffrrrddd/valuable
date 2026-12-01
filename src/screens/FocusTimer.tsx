@@ -922,7 +922,10 @@ export default function FocusTimer({
                   </BladeStage>
                   {/* Letterbox dust: same dots, breathing fade only, never
                       entering from beyond the screen edge. */}
-                  <AmbientParticles active={phase === "focus" || phase === "paused"} />
+                  <AmbientParticles
+                    active={phase === "focus" || phase === "paused"}
+                    progress={progress}
+                  />
                 </>
               ) : (
                 <FocusVisual
