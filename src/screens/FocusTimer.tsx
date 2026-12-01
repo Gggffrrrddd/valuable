@@ -22,6 +22,7 @@ import JarVisual from "@/components/focus-visuals/JarVisual";
 import JarStage from "@/components/focus-visuals/JarStage";
 import TreeStage from "@/components/focus-visuals/TreeStage";
 import BladeStage from "@/components/focus-visuals/BladeStage";
+import AmbientParticles from "@/components/focus-visuals/AmbientParticles";
 import GardenVisual from "@/components/focus-visuals/GardenVisual";
 import FlipClock from "@/components/FlipClock";
 import LeafPicker from "@/components/LeafPicker";
@@ -909,15 +910,19 @@ export default function FocusTimer({
                   />
                 </TreeStage>
               ) : visualTheme === "blade" ? (
-                <BladeStage enabled>
-                  <FocusVisual
-                    theme="blade"
-                    progress={progress}
-                    duration={activeDurationSeconds}
-                    running={phase === "focus"}
-                    depth={SOLAR_DEPTH}
-                  />
-                </BladeStage>
+                <>
+                  <BladeStage enabled>
+                    <FocusVisual
+                      theme="blade"
+                      progress={progress}
+                      duration={activeDurationSeconds}
+                      running={phase === "focus"}
+                      depth={SOLAR_DEPTH}
+                    />
+                  </BladeStage>
+                  {/* Static letterbox dust — same dots, no motion yet. */}
+                  <AmbientParticles active={phase === "focus" || phase === "paused"} />
+                </>
               ) : (
                 <FocusVisual
                   theme={visualTheme}
