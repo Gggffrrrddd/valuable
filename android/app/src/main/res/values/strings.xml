@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Valuable</string>
+    <string name="title_activity_main">Valuable</string>
+    <string name="package_name">com.brightcreators.valuable</string>
+    <string name="custom_url_scheme">com.brightcreators.valuable</string>
+</resources>
