@@ -4,6 +4,8 @@ import { useAuth } from '@/lib/auth';
 import { fetchCirclePresence, type CirclePresenceStatus } from '@/lib/presence';
 import { readLocalFocusState, type LocalFocusState } from '@/lib/localSession';
 import { resolveAvatarCharacter } from '@/lib/character';
+import { setImmersiveStage } from '@/lib/systemBars';
+import { setImmersiveUiActive } from '@/lib/immersiveUi';
 import TableScene3D, { type SeatOccupant } from '@/components/circle-table/TableScene3D';
 import {
   DEFAULT_TABLE_TRANSFORM,
@@ -338,6 +340,18 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
       } catch {
         /* no-op */
       }
+    };
+  }, []);
+
+  // Native only: the table stage is rotated (fake-landscape), so cover the
+  // whole physical screen while it is open and restore the bars on exit.
+  useEffect(() => {
+    setImmersiveStage(true);
+    // App-level chrome (the offline banner) stays out of the rotated table.
+    setImmersiveUiActive(true);
+    return () => {
+      setImmersiveStage(false);
+      setImmersiveUiActive(false);
     };
   }, []);
 

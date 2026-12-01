@@ -1,4 +1,4 @@
-﻿import { STUDY_TRACKS, type TrackInfo } from '@/components/focus-visuals/model-core/studyMusicConfig';
+import { STUDY_TRACKS, type TrackInfo } from '@/components/focus-visuals/model-core/studyMusicConfig';
 
 /**
  * App-lifetime background-music engine (module singleton).
@@ -193,7 +193,11 @@ function readLastId(ownIds: string[]): string {
 
 function readVolume(): number {
   try {
-    const v = Number(localStorage.getItem(VOL_KEY));
+    const raw = localStorage.getItem(VOL_KEY);
+    // Number(null) and Number('') are 0: an unset key must fall back to the
+    // default volume, not mute the very first session on the device.
+    if (raw === null || raw.trim() === '') return 0.5;
+    const v = Number(raw);
     return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
   } catch {
     return 0.5;

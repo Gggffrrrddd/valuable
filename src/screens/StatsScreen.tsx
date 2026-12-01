@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { fetchStats, type Stats } from "@/lib/stats";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import {
   fetchActiveGoal,
   buildDayRecords,
@@ -311,13 +312,21 @@ export default function StatsScreen({
   const [showArchivedSubjects, setShowArchivedSubjects] = useState(false);
   const [compete, setCompete] = useState<CompeteSummary | null>(null);
   const [hasGoal, setHasGoal] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!session) return;
     setLoading(true);
+    setLoadError(null);
     fetchStats(session.user.id)
-      .then(setStats)
-      .catch((e) => console.error("Stats error:", e))
+      .then((next) => {
+        setStats(next);
+        setLoadError(null);
+      })
+      .catch((e) => {
+        console.error("Stats error:", e);
+        if (isNetworkError(e)) setLoadError(NETWORK_ERROR_MESSAGE);
+      })
       .finally(() => setLoading(false));
   }, [session]);
 
@@ -360,9 +369,13 @@ export default function StatsScreen({
   if (loading || !stats) {
     return (
       <div className="px-5 py-6">
-        <div className="animate-pulse-soft text-sm text-slate-500">
-          Loading your stats…
-        </div>
+        {!loading && !stats && loadError ? (
+          <div className="text-sm text-slate-400">{loadError}</div>
+        ) : (
+          <div className="animate-pulse-soft text-sm text-slate-500">
+            Loading your stats…
+          </div>
+        )}
       </div>
     );
   }

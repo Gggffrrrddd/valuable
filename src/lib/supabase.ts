@@ -21,3 +21,6 @@ if (supabaseUrl && supabaseAnonKey) {
 }
 
 export const supabase = client as unknown as SupabaseClient;
+
+/** True only when both env vars were present at build time. */
+export const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);

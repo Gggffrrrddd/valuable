@@ -13,6 +13,7 @@ import { billing } from "@/lib/billing";
 import { usePremiumConfig } from "@/lib/premium/PremiumConfigProvider";
 import { useEntitlement } from "@/lib/premium/useEntitlement";
 import type { BillingPeriod } from "@/lib/billing";
+import { handleLegalLink } from "@/lib/legalDocs";
 
 interface PremiumScreenProps {
   onBack: () => void;
@@ -408,13 +409,25 @@ export default function PremiumScreen({ onBack }: PremiumScreenProps) {
             >
               Restore purchases
             </button>
-            <a href={content.legal.terms} className="hover:text-stone-300">
+            <a
+              href={content.legal.terms}
+              onClick={(event) => handleLegalLink(event, "terms")}
+              className="hover:text-stone-300"
+            >
               Terms
             </a>
-            <a href={content.legal.privacy} className="hover:text-stone-300">
+            <a
+              href={content.legal.privacy}
+              onClick={(event) => handleLegalLink(event, "privacy")}
+              className="hover:text-stone-300"
+            >
               Privacy
             </a>
-            <a href={content.legal.refund} className="hover:text-stone-300">
+            <a
+              href={content.legal.refund}
+              onClick={(event) => handleLegalLink(event, "refund")}
+              className="hover:text-stone-300"
+            >
               Refunds
             </a>
           </div>

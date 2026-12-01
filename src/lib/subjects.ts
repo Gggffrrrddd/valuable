@@ -1,4 +1,6 @@
 import { supabase } from "./supabase";
+import { isNetworkError } from "./networkErrors";
+import { readUserCache, writeUserCache } from "./offlineCache";
 import { SUBJECT_PRESETS } from "@/types";
 
 export const MAX_SUBJECTS = 5;
@@ -25,10 +27,21 @@ export async function fetchUserSubjects(
     .select("id, user_id, name, created_at, archived_at")
     .eq("user_id", userId)
     .order("created_at", { ascending: true });
-  if (error) throw error;
+  if (error) {
+    // Offline: the last successful list is still readable. Only a network
+    // failure reads the cache; auth/RLS errors keep throwing.
+    if (isNetworkError(error)) {
+      const cached = readUserCache<UserSubject[]>(userId, "subjects");
+      if (cached) return cached;
+    }
+    throw error;
+  }
 
   const rows = (data ?? []) as UserSubject[];
-  if (rows.length > 0) return rows;
+  if (rows.length > 0) {
+    writeUserCache(userId, "subjects", rows);
+    return rows;
+  }
 
   const seed = SUBJECT_PRESETS.slice(0, MAX_SUBJECTS).map((name) => ({
     user_id: userId,
@@ -39,7 +52,9 @@ export async function fetchUserSubjects(
     .insert(seed)
     .select("id, user_id, name, created_at, archived_at");
   if (seedError) throw seedError;
-  return (inserted ?? []) as UserSubject[];
+  const seeded = (inserted ?? []) as UserSubject[];
+  writeUserCache(userId, "subjects", seeded);
+  return seeded;
 }
 
 export async function addUserSubject(

@@ -12,9 +12,125 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="description" content="Valuable - Focus deeply, build consistency, and take intentional study breaks." />
     <title>Valuable - Focus & Study Breaks</title>
+    <!-- Fonts are fetched in parallel instead of blocking the first paint. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" media="print" onload="this.media = 'all'" />
+    <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" /></noscript>
+    <!-- Launch splash styles are inline so they do not wait for the app bundle. -->
+    <style>
+      /* Native only (the script below bails out on the web). The system splash
+         shows this logo 288dp * (1112 * 0.4520) / 1152 = 125.66dp wide, so the
+         page paints it at exactly that size, in that spot, with the wordmark
+         already under it: no zoom, no fade-in, nothing moves at handover. */
+      #va-launch-splash { position: fixed; inset: 0; z-index: 2147483000; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: #000000; transition: opacity 240ms ease; }
+      #va-launch-splash.va-on { display: flex; }
+      #va-launch-splash.va-out { opacity: 0; pointer-events: none; }
+      #va-launch-splash img { display: block; width: 125.66px; height: auto; }
+      #va-launch-splash p { margin: 0; font-family: 'DM Sans', ui-sans-serif, system-ui, sans-serif; font-size: 13px; font-weight: 500; letter-spacing: 0.26em; padding-left: 0.26em; color: rgba(255, 255, 255, 0.7); white-space: nowrap; }
+    </style>
   </head>
   <body>
+    <div id="va-launch-splash" aria-hidden="true">
+      <img id="va-launch-logo" alt="" />
+      <p>Presenting Valuable</p>
+    </div>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module">
+      // Boot the app only after the splash has had a frame to paint, so parsing
+      // and compiling the app bundle can never delay the first visible frame.
+      function boot() {
+        import("/src/main.tsx").catch(function (err) {
+          if (window.console) window.console.error(err);
+        });
+      }
+      if (window.requestAnimationFrame) {
+        requestAnimationFrame(function () {
+          requestAnimationFrame(boot);
+        });
+      } else {
+        setTimeout(boot, 34);
+      }
+    </script>
+    <script>
+      (function () {
+        var MIN_MS = 700;          // logo + wordmark stay this long after first paint
+        var FADE_MS = 240;
+        var BAILOUT_MS = 8000;
+        var NATIVE_HIDE_MS = 60;
+        var SAFETY_HIDE_MS = 5000;
+        var ua = navigator.userAgent || "";
+        var native = ua.indexOf("; wv)") !== -1 ||
+          !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+        if (!native) return;
+        var el = document.getElementById("va-launch-splash");
+        var img = document.getElementById("va-launch-logo");
+        if (!el || !img) return;
+        el.classList.add("va-on");
+        el.style.pointerEvents = "auto";
+        var shownAt = 0;
+        var appReady = false;
+        var finished = false;
+        var nativeHidden = false;
+        // styles.xml + capacitor.config.ts keep the system splash on screen;
+        // this is the only thing that releases it. Safe to call repeatedly.
+        function hideNativeSplash() {
+          if (nativeHidden) return;
+          nativeHidden = true;
+          try {
+            var cap = window.Capacitor;
+            var plugin = cap && cap.Plugins && cap.Plugins.SplashScreen;
+            if (plugin && plugin.hide) {
+              var call = plugin.hide({});
+              if (call && call.catch) call.catch(function () {});
+            }
+          } catch (err) {}
+        }
+        // Whatever happens below, the system splash must never stay on screen.
+        window.setTimeout(hideNativeSplash, SAFETY_HIDE_MS);
+        function hide() {
+          if (finished) return;
+          finished = true;
+          hideNativeSplash();
+          el.classList.add("va-out");
+          window.setTimeout(function () {
+            if (el.parentNode) el.parentNode.removeChild(el);
+          }, FADE_MS + 60);
+        }
+        function maybeHide() {
+          if (finished || !shownAt || !appReady) return;
+          var left = MIN_MS - (Date.now() - shownAt);
+          window.setTimeout(hide, left > 0 ? left : 0);
+        }
+        // The stylesheet already lays the logo out at the system splash size, so
+        // there is nothing to move or scale here: the first painted frame is the
+        // finished state (logo + wordmark, both fully opaque), and it hands over
+        // to the app (or to its loading screen) shortly after.
+        function paint() {
+          if (shownAt) return;
+          shownAt = Date.now();
+          window.setTimeout(hideNativeSplash, NATIVE_HIDE_MS);
+          maybeHide();
+        }
+        window.__valuableSplashReady = function () {
+          appReady = true;
+          maybeHide();
+        };
+        window.__valuableSplashHide = hide;
+        // Decode the logo before releasing the system splash, so the handover
+        // can never show an empty frame (or the wordmark without its logo).
+        img.src = "/splash-logo.png";
+        var pre = new Image();
+        function decoded() {
+          if (pre.decode) { pre.decode().then(paint, paint); } else { paint(); }
+        }
+        pre.onload = decoded;
+        pre.onerror = paint;
+        pre.src = "/splash-logo.png";
+        window.setTimeout(function () {
+          if (!appReady) { appReady = true; maybeHide(); }
+        }, BAILOUT_MS);
+      })();
+    </script>
   </body>
 </html>

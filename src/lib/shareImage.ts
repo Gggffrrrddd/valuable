@@ -1,4 +1,6 @@
-﻿import type { Stats } from './stats';
+import { Capacitor } from '@capacitor/core';
+import type { Stats } from './stats';
+import { shareImageNative } from './nativeShare';
 
 export type ShareType = 'full' | 'streak' | 'milestone' | 'weekly';
 
@@ -22,8 +24,19 @@ export async function generateShareImage(data: ShareData): Promise<void> {
   const stats = data.stats;
   if (!ctx || !stats) return;
 
-  // Set high resolution for crispness
-  const dpr = 2;
+  // Crispness without an oversized canvas. On Android the WebView encodes the
+  // PNG on the JS thread: 2x on a 1080x1920 card is 8.3 megapixels (~2-4 s).
+  // 1.5x is still 1620x2880 (above any share target) with 44% fewer pixels,
+  // and JPEG keeps both the encode and the base64 bridge payload small.
+  let native = false;
+  try {
+    native = Capacitor.isNativePlatform();
+  } catch {
+    native = false;
+  }
+  const dpr = native ? 1.5 : 2;
+  const mime = native ? 'image/jpeg' : 'image/png';
+  const ext = native ? 'jpg' : 'png';
   const w = 1080;
   let h = 1080; // Default square for individual cards
 
@@ -198,9 +211,18 @@ export async function generateShareImage(data: ShareData): Promise<void> {
   return new Promise((resolve) => {
     canvas.toBlob(async (blob) => {
       if (!blob) { resolve(); return; }
+
+      // Native: the WebView has no Web Share API and ignores anchor/blob
+      // downloads, so the card goes to Android's share sheet instead.
+      if (
+        await shareImageNative(blob, "valuable-stats-" + Date.now() + "." + ext)
+      ) {
+        resolve();
+        return;
+      }
       
-      const filename = `valuable-stats-${Date.now()}.png`;
-      const file = new File([blob], filename, { type: 'image/png' });
+      const filename = `valuable-stats-${Date.now()}.${ext}`;
+      const file = new File([blob], filename, { type: mime });
 
       if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
@@ -221,6 +243,6 @@ export async function generateShareImage(data: ShareData): Promise<void> {
         URL.revokeObjectURL(url);
       }
       resolve();
-    }, 'image/png');
+    }, mime, native ? 0.95 : undefined);
   });
 }

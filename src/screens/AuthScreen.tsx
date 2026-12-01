@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import { useAuth } from "@/lib/auth";
 import { useAuthGoogleEnabled } from "@/lib/authFlags";
+import { handleLegalLink } from "@/lib/legalDocs";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import {
   ArrowRight,
   Check,
@@ -60,6 +63,7 @@ export default function AuthScreen() {
     continueWithGoogle,
   } = useAuth();
   const googleEnabled = useAuthGoogleEnabled();
+  const isNative = Capacitor.isNativePlatform();
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("signin");
@@ -126,7 +130,9 @@ export default function AuthScreen() {
     const result = await continueWithGoogle();
     if (result.error) {
       setGoogleError(
-        "Google sign-in could not start. Check your connection and try again.",
+        isNetworkError(result.error)
+          ? NETWORK_ERROR_MESSAGE
+          : "Google sign-in could not start. Check your connection and try again.",
       );
       setGoogleBusy(false);
     }
@@ -646,7 +652,7 @@ export default function AuthScreen() {
                   </p>
                 </div>
 
-                {googleEnabled && (
+                {googleEnabled && !isNative && (
                   <div className="mb-6">
                     <button
                       type="button"
@@ -665,6 +671,7 @@ export default function AuthScreen() {
                       By continuing you agree to our{" "}
                       <a
                         href="/terms"
+                        onClick={(event) => handleLegalLink(event, "terms")}
                         className="underline decoration-stone-700 underline-offset-2 hover:text-stone-300"
                       >
                         Terms
@@ -672,6 +679,7 @@ export default function AuthScreen() {
                       and{" "}
                       <a
                         href="/privacy"
+                        onClick={(event) => handleLegalLink(event, "privacy")}
                         className="underline decoration-stone-700 underline-offset-2 hover:text-stone-300"
                       >
                         Privacy Policy

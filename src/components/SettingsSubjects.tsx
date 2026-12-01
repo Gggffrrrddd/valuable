@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import {
   MAX_SUBJECTS,
   MAX_SUBJECT_NAME,
@@ -34,7 +35,11 @@ export default function SettingsSubjects() {
       .catch((e) => {
         if (!cancelled) {
           setError(
-            e instanceof Error ? e.message : "Could not load your subjects.",
+            isNetworkError(e)
+              ? NETWORK_ERROR_MESSAGE
+              : e instanceof Error
+                ? e.message
+                : "Could not load your subjects.",
           );
         }
       })
@@ -72,7 +77,13 @@ export default function SettingsSubjects() {
       setName("");
       notifyChange();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not add subject.");
+      setError(
+        isNetworkError(e)
+          ? NETWORK_ERROR_MESSAGE
+          : e instanceof Error
+            ? e.message
+            : "Could not add subject.",
+      );
     } finally {
       setBusy(false);
     }
@@ -94,7 +105,13 @@ export default function SettingsSubjects() {
       setRemoving(null);
       notifyChange();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not remove subject.");
+      setError(
+        isNetworkError(e)
+          ? NETWORK_ERROR_MESSAGE
+          : e instanceof Error
+            ? e.message
+            : "Could not remove subject.",
+      );
     } finally {
       setBusy(false);
     }

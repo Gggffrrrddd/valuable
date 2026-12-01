@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowLeft, Check, Mail, Shield } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 
 export default function PublicDeleteAccountPage() {
   const [email, setEmail] = useState("");
@@ -28,9 +29,11 @@ export default function PublicDeleteAccountPage() {
       setSent(true);
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Could not submit request. Try again.",
+        isNetworkError(err)
+          ? NETWORK_ERROR_MESSAGE
+          : err instanceof Error
+            ? err.message
+            : "Could not submit request. Try again.",
       );
     } finally {
       setBusy(false);

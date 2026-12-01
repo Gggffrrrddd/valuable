@@ -1,4 +1,5 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Capacitor } from "@capacitor/core";
 import { TIMER_PRESETS, SUBJECT_PRESETS, type TimerPreset } from "@/types";
 import {
   Play,
@@ -27,6 +28,8 @@ import LeafPicker from "@/components/LeafPicker";
 import StudyMusicPlayer from "@/components/StudyMusicPlayer";
 import PremiumLock from "@/components/premium/PremiumLock";
 import { useAuth } from "@/lib/auth";
+import { setImmersiveStage } from "@/lib/systemBars";
+import { setImmersiveUiActive } from "@/lib/immersiveUi";
 import { pushTimerHistory, useSessionBackGuard } from "@/lib/sessionBackGuard";
 import { SUBJECTS_CHANGED_EVENT, fetchUserSubjects } from "@/lib/subjects";
 import {
@@ -253,6 +256,9 @@ export default function FocusTimer({
       return;
     const onResourceError = (event: Event) => {
       const target = event.target as HTMLElement | null;
+      // Includes the hourglass clip (a remote video): offline it errors
+      // immediately and the session continues on the timer-only rotated
+      // stage — dark, no placeholder box and no shimmer.
       if (
         target &&
         ["IMG", "VIDEO", "CANVAS"].includes(target.tagName)
@@ -302,6 +308,13 @@ export default function FocusTimer({
     }
   }
 
+  // The rotated (fake-landscape) stage is up in these phases. The timer-only
+  // screen (picked as "Just the timer", or used when a visual cannot load)
+  // runs on the same stage, so the system bars stay hidden exactly like the
+  // other themes.
+  const rotatedStage =
+    phase === "focus" || phase === "paused" || phase === "completing";
+
   useEffect(() => {
     if (phase === "focus" || phase === "paused") {
       enterImmersive();
@@ -310,12 +323,67 @@ export default function FocusTimer({
     }
   }, [phase]);
 
+  // Native only: hide both system bars while the rotated stage is on screen
+  // (sticky immersive) and restore them as soon as it is left.
+  useEffect(() => {
+    setImmersiveStage(rotatedStage);
+    // App-level chrome (the offline banner) stays out of the rotated stage.
+    setImmersiveUiActive(rotatedStage);
+    return () => setImmersiveUiActive(false);
+  }, [rotatedStage]);
+
   useEffect(
     () => () => {
       exitImmersive();
+      setImmersiveStage(false);
     },
     [],
   );
+
+  // Native only: keep the screen awake during an active focus block. The Web
+  // Screen Wake Lock API is available in Android's WebView; guarded because
+  // not every wrapper exposes it, and released on pause/end/unmount.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || phase !== "focus") return;
+    const wakeLock = (
+      navigator as Navigator & {
+        wakeLock?: {
+          request: (type: "screen") => Promise<{ release: () => Promise<void> }>;
+        };
+      }
+    ).wakeLock;
+    if (!wakeLock) return;
+    let cancelled = false;
+    let sentinel: { release: () => Promise<void> } | null = null;
+    const request = async () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      try {
+        sentinel = await wakeLock.request("screen");
+        if (cancelled) {
+          void sentinel.release();
+          sentinel = null;
+        }
+      } catch {
+        sentinel = null;
+      }
+    };
+    void request();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        void sentinel?.release();
+        sentinel = null;
+      } else {
+        void request();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      void sentinel?.release();
+      sentinel = null;
+    };
+  }, [phase]);
 
   function selectLeaf(asset: string) {
     setSelectedLeaf(asset);
@@ -523,7 +591,7 @@ export default function FocusTimer({
     (phase === "focus" || phase === "paused" || phase === "completing")
   ) {
     return (
-      <div className="minimal-timer fixed inset-0 z-50 overflow-hidden">
+      <div className="minimal-timer mob-sim fixed inset-0 z-50 overflow-hidden">
         <div className="flex h-full min-h-0 flex-col items-center justify-center gap-5 px-4 pb-[max(6.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))]">
           {subjectTag && (
             <div className="max-w-[min(88vw,28rem)] truncate text-center text-[11px] font-bold uppercase tracking-[.2em] text-stone-400">

@@ -10,16 +10,32 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
+import { clearSessionQueueForUser } from "@/lib/sessionQueue";
 import SettingsSubjects from "@/components/SettingsSubjects";
+import { handleLegalLink } from "@/lib/legalDocs";
+import { isNativeApp } from "@/lib/externalLinks";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
+import { clearUserCache } from "@/lib/offlineCache";
 
 interface SettingsScreenProps {
   onBack: () => void;
 }
 
+/**
+ * Native builds cannot serve the client paths (/privacy, /terms, /refund):
+ * the WebView answers them with the app shell, which is exactly why a tap
+ * looked like "Settings just reopened". The in-app reader handles the click,
+ * and on native the anchor carries no href at all, so no default navigation
+ * can ever fire. On web the plain link is untouched.
+ */
+function legalHref(path: string): string | undefined {
+  return isNativeApp() ? undefined : path;
+}
+
 const LEGAL = [
-  { label: "Privacy Policy", href: "/privacy" },
-  { label: "Terms of Service", href: "/terms" },
-  { label: "Refund Policy", href: "/refund" },
+  { label: "Privacy Policy", href: "/privacy", doc: "privacy" as const },
+  { label: "Terms of Service", href: "/terms", doc: "terms" as const },
+  { label: "Refund Policy", href: "/refund", doc: "refund" as const },
 ];
 
 export default function SettingsScreen({ onBack }: SettingsScreenProps) {
@@ -42,12 +58,18 @@ export default function SettingsScreen({ onBack }: SettingsScreenProps) {
       );
       if (fnError) throw fnError;
       if (!data?.ok) throw new Error(data?.error ?? "Could not delete account");
+      if (profile) {
+        clearSessionQueueForUser(profile.id);
+        clearUserCache(profile.id);
+      }
       await signOut();
     } catch (e) {
       setError(
-        e instanceof Error
-          ? e.message
-          : "Could not delete account. Please try again.",
+        isNetworkError(e)
+          ? NETWORK_ERROR_MESSAGE
+          : e instanceof Error
+            ? e.message
+            : "Could not delete account. Please try again.",
       );
       setDeleting(false);
     }
@@ -94,7 +116,10 @@ export default function SettingsScreen({ onBack }: SettingsScreenProps) {
           {LEGAL.map((item) => (
             <a
               key={item.href}
-              href={item.href}
+              href={legalHref(item.href)}
+              onClick={(event) => {
+                handleLegalLink(event, item.doc);
+              }}
               className="flex items-center justify-between gap-3 rounded-xl px-3 py-3 text-sm font-semibold text-stone-300 transition hover:bg-white/[.04]"
             >
               <span className="flex items-center gap-3">

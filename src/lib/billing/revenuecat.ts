@@ -1,4 +1,5 @@
 import { BILLING_CONFIG } from "@/config/billing";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import type {
   BillingAdapter,
   BillingPackage,
@@ -127,6 +128,9 @@ export const revenueCatBilling: BillingAdapter = {
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
       if (/cancel/i.test(message)) return { status: "cancelled" };
+      if (isNetworkError(err)) {
+        return { status: "error", message: NETWORK_ERROR_MESSAGE };
+      }
       return {
         status: "error",
         message: message || "Purchase could not be completed.",

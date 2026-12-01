@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import { fetchFriendStat, type FriendStat } from "@/lib/stats";
 import { characterLabel, resolveAvatarCharacter } from "@/lib/character";
 import CharacterPicker, {
@@ -52,6 +53,7 @@ function dedupeRequests(list: FriendRequest[]): FriendRequest[] {
 }
 
 function mapFriendError(error: unknown): string {
+  if (isNetworkError(error)) return NETWORK_ERROR_MESSAGE;
   const message =
     error && typeof error === "object" && "message" in error
       ? String((error as { message?: unknown }).message ?? "")

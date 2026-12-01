@@ -29,9 +29,9 @@ const IMG_H = 941;
 const BACKDROP_EXT = 3000;
 /**
  * Backdrop base colour sampled from the tree-scene edge pixels (average of
- * all four edges ≈ rgb(3,2,2)). The stage image fades into this, while the
- * edge strips below continue the real scene pixels — including the soil —
- * into the letterbox so the ground reads as a continuation, not a flat fill.
+ * all four edges ≈ rgb(3,2,2)). The stage image fades into this at the right,
+ * top and bottom edges, while the left letterbox continues the scene's own
+ * left column (mirrored) so the ground runs straight out of the frame.
  */
 const BACKDROP_COLOR = '#030202';
 /**
@@ -40,17 +40,14 @@ const BACKDROP_COLOR = '#030202';
  */
 const EDGE_FADE_X = 67;
 const EDGE_FADE_Y = 38;
-const EDGE_FADE = Math.max(EDGE_FADE_X, EDGE_FADE_Y);
-
 const SCENE_SCALE = Math.max(TR_STAGE_W / IMG_W, TR_STAGE_H / IMG_H);
 const SCENE_X = (TR_STAGE_W - IMG_W * SCENE_SCALE) / 2;
 const SCENE_Y = (TR_STAGE_H - IMG_H * SCENE_SCALE) / 2;
 /** Below this line the left edge is soil/ground, so a mirror there reads as a
- *  real continuation; above it the same mirror would duplicate tree canopy. */
+ *  real continuation; above it the same mirror would duplicate the canopy. */
 const SOIL_TOP = Math.round(IMG_H * 0.58);
-/** Feather the mirror's top so it blends into the sky instead of a hard line. */
+/** Feather the mirror's top so it meets the sky without a hard line. */
 const MIRROR_FEATHER = 70;
-
 function isLockedContext(): boolean {
   try {
     return window.matchMedia(TR_LOCKED_MEDIA).matches;
@@ -63,12 +60,9 @@ function isLockedContext(): boolean {
 function TreeBackdrop() {
   const id = useId().replace(/:/g, '');
   const maskId = `tr-edge-mask-${id}`;
-  const leftId = `tr-edge-l-${id}`;
   const rightId = `tr-edge-r-${id}`;
   const topId = `tr-edge-t-${id}`;
   const bottomId = `tr-edge-b-${id}`;
-  const leftPatId = `tr-pat-l-${id}`;
-  const leftMirrorClipId = `tr-mirror-l-${id}`;
   const soilFadeId = `tr-soil-fade-${id}`;
   const soilMaskId = `tr-soil-mask-${id}`;
 
@@ -97,7 +91,6 @@ function TreeBackdrop() {
             opaque at the scene edge and transparent inward, so the stage
             image's alpha actually reaches 0 at the edge (a white-on-white
             overlay would leave the mask fully opaque and show a hard line). */}
-        <linearGradient id={leftId} x1="0" y1="0" x2="1" y2="0">{fadeStops}</linearGradient>
         <linearGradient id={rightId} x1="0" y1="0" x2="1" y2="0">
           <stop offset="0" stopColor="#000" stopOpacity="0" />
           <stop offset=".1" stopColor="#000" stopOpacity=".06" />
@@ -119,35 +112,27 @@ function TreeBackdrop() {
         </linearGradient>
         <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width={IMG_W} height={IMG_H}>
           <rect x="0" y="0" width={IMG_W} height={IMG_H} fill="#fff" />
-          <rect x="0" y="0" width={EDGE_FADE_X} height={IMG_H} fill={`url(#${leftId})`} />
+          {/* No left fade: the left letterbox is a pixel-exact mirror of this
+              same edge (below), so the scene must reach the seam at full
+              opacity. Fading it here while the mirror painted unfaded is what
+              showed a dark strip inside the frame next to a brighter band
+              outside it. */}
           <rect x={IMG_W - EDGE_FADE_X} y="0" width={EDGE_FADE_X} height={IMG_H} fill={`url(#${rightId})`} />
           <rect x="0" y="0" width={IMG_W} height={EDGE_FADE_Y} fill={`url(#${topId})`} />
           <rect x="0" y={IMG_H - EDGE_FADE_Y} width={IMG_W} height={EDGE_FADE_Y} fill={`url(#${bottomId})`} />
         </mask>
 
-        {/* 1-scene-px edge pattern: the left letterbox's soil band is the
-            scene's actual edge column repeated outward, so the ground texture
-            continues and the stage edge never steps in colour. */}
-        <pattern id={leftPatId} patternUnits="userSpaceOnUse" x="0" y="0" width="1" height={IMG_H}>
-          <image href={TREE_SCENE_URL} x="0" y="0" width={IMG_W} height={IMG_H} />
-        </pattern>
-
-        {/* Left letterbox: mirror the soil band only, so the ground texture
-            continues outward without duplicating the canopy above it. */}
-        <clipPath id={leftMirrorClipId}>
-          <rect x={-BACKDROP_EXT} y={SOIL_TOP} width={BACKDROP_EXT} height={IMG_H - SOIL_TOP} />
-        </clipPath>
-
+        {/* Soil gate for the left mirror: only the ground band continues
+            outward, and its top feathers into the sky so the letterbox never
+            grows a second canopy. */}
         <linearGradient id={soilFadeId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor="#fff" stopOpacity="0" />
           <stop offset="1" stopColor="#fff" stopOpacity="1" />
         </linearGradient>
-        <mask id={soilMaskId} maskUnits="userSpaceOnUse" x={-BACKDROP_EXT} y={SOIL_TOP} width={BACKDROP_EXT + EDGE_FADE} height={IMG_H - SOIL_TOP}>
-          <rect x={-BACKDROP_EXT} y={SOIL_TOP} width={BACKDROP_EXT + EDGE_FADE} height={MIRROR_FEATHER} fill={`url(#${soilFadeId})`} />
-          <rect x={-BACKDROP_EXT} y={SOIL_TOP + MIRROR_FEATHER} width={BACKDROP_EXT + EDGE_FADE} height={IMG_H - SOIL_TOP - MIRROR_FEATHER} fill="#fff" />
+        <mask id={soilMaskId} maskUnits="userSpaceOnUse" x={-BACKDROP_EXT} y={SOIL_TOP} width={BACKDROP_EXT} height={IMG_H - SOIL_TOP}>
+          <rect x={-BACKDROP_EXT} y={SOIL_TOP} width={BACKDROP_EXT} height={MIRROR_FEATHER} fill={`url(#${soilFadeId})`} />
+          <rect x={-BACKDROP_EXT} y={SOIL_TOP + MIRROR_FEATHER} width={BACKDROP_EXT} height={IMG_H - SOIL_TOP - MIRROR_FEATHER} fill="#fff" />
         </mask>
-
-
       </defs>
 
       <g transform={`translate(${SCENE_X} ${SCENE_Y}) scale(${SCENE_SCALE})`}>
@@ -163,13 +148,14 @@ function TreeBackdrop() {
           fill={BACKDROP_COLOR}
         />
 
-        {/* Edge continuation: only the left soil band continues outward via
-            its mirrored real texture; the remaining edges dissolve straight
-            into the sampled backdrop, so cut leaves at the top never streak. */}
-        <rect x={-BACKDROP_EXT} y={SOIL_TOP} width={BACKDROP_EXT + EDGE_FADE} height={IMG_H - SOIL_TOP} fill={`url(#${leftPatId})`} mask={`url(#${soilMaskId})`} />
-
-        {/* Left soil band: real ground texture instead of a single column. */}
-        <g clipPath={`url(#${leftMirrorClipId})`} mask={`url(#${soilMaskId})`}>
+        {/* Left letterbox: a pixel-exact mirror about the scene's left column,
+            painted at full opacity and unclipped, so the composite is
+            continuous across the seam — the ground runs straight out of the
+            frame. One mirror is 1672 scene px wide, i.e. ~8× the widest
+            letterbox any phone produces (≈260 scene px at 21:9), so it always
+            reaches the screen edge. The right/top/bottom edges still dissolve
+            into the sampled backdrop. */}
+        <g mask={`url(#${soilMaskId})`}>
           <g transform="scale(-1 1)">
             <image href={TREE_SCENE_URL} x="0" y="0" width={IMG_W} height={IMG_H} />
           </g>

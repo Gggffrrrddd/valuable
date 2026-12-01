@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import { AuthProvider, useAuth } from "@/lib/auth";
-import { supabase } from "@/lib/supabase";
+import { initSystemBars } from "@/lib/systemBars";
+import {
+  SESSION_QUEUE_SYNCED_EVENT,
+  enqueueSession,
+  flushSessionQueue,
+} from "@/lib/sessionQueue";
 import { startPresenceHeartbeat } from "@/lib/presence";
 import { breadcrumb, installTelemetry } from "@/lib/telemetry";
 import AuthScreen from "@/screens/AuthScreen";
@@ -87,6 +94,8 @@ function AppContent() {
   // lives in sessionStorage, so the table unmounts FocusTimer safely and
   // "go back" remounts it into the same running session.
   const [tableFromTimer, setTableFromTimer] = useState(false);
+  // Bumped when queued sessions reach Supabase so stats reload.
+  const [statsVersion, setStatsVersion] = useState(0);
 
   useEffect(() => {
     const onOpenPremium = () => setScreen("premium");
@@ -101,6 +110,9 @@ function AppContent() {
     useState<DeferredInstallPrompt | null>(null);
   const [installed, setInstalled] = useState(isStandaloneDisplay);
   const [showInstallHint, setShowInstallHint] = useState(false);
+  // A Capacitor build is already an installed app: the PWA install UI (menu
+  // item + hint) is a browser-only affordance and is hidden on native.
+  const nativePlatform = Capacitor.isNativePlatform();
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -227,6 +239,32 @@ function AppContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
+  // Android hardware back: route through the same history/popstate pipeline so
+  // live-session guarding, section back, and the home exit all keep one owner.
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== "android") return;
+    let disposed = false;
+    let handle: { remove: () => Promise<void> } | undefined;
+    void CapacitorApp.addListener("backButton", ({ canGoBack }) => {
+      if (screen === "tab" && tab === "home") {
+        void CapacitorApp.minimizeApp();
+        return;
+      }
+      if (canGoBack) {
+        window.history.back();
+        return;
+      }
+      void CapacitorApp.minimizeApp();
+    }).then((listener) => {
+      if (disposed) void listener.remove();
+      else handle = listener;
+    });
+    return () => {
+      disposed = true;
+      void handle?.remove();
+    };
+  }, [screen, tab]);
+
   // History reconcile: exactly one slot above home. Entering a section
   // swaps the slot (replace); entering from home pushes it. Home collapses
   // the slot. Timer screen entries are owned by FocusTimer — skipped here.
@@ -258,6 +296,53 @@ function AppContent() {
     if (!userId) return;
     void billing.init(userId);
     return startPresenceHeartbeat(userId);
+  }, [userId]);
+
+  // Native only: dark system bars with light icons on normal screens, and
+  // re-applied whenever the app comes back to the foreground.
+  useEffect(() => {
+    initSystemBars();
+  }, []);
+
+  // Offline-safe session queue: flush as soon as auth is ready (app
+  // start), on reconnect, and whenever the app returns to the foreground.
+  // Only the signed-in user's entries are ever sent.
+  useEffect(() => {
+    if (!userId) return;
+    const flush = () => void flushSessionQueue(userId);
+    const onVisible = () => {
+      if (!document.hidden) flush();
+    };
+    flush();
+    window.addEventListener("online", flush);
+    document.addEventListener("visibilitychange", onVisible);
+
+    let disposed = false;
+    let nativeHandle: { remove: () => Promise<void> } | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+        if (isActive) flush();
+      }).then((listener) => {
+        if (disposed) void listener.remove();
+        else nativeHandle = listener;
+      });
+    }
+
+    const onSynced = (event: Event) => {
+      const detail = (event as CustomEvent<{ userId?: string; synced?: number }>)
+        .detail;
+      if (!detail || detail.userId !== userId || !detail.synced) return;
+      setStatsVersion((version) => version + 1);
+    };
+    window.addEventListener(SESSION_QUEUE_SYNCED_EVENT, onSynced);
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("online", flush);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(SESSION_QUEUE_SYNCED_EVENT, onSynced);
+      void nativeHandle?.remove();
+    };
   }, [userId]);
 
   if (loading && !passwordRecovery) {
@@ -302,26 +387,31 @@ function AppContent() {
       return doNavigate;
     }
 
+    // Local first: the session is queued on this device before any
+    // network call, so it survives being offline or force-closed.
     try {
-      await supabase.from("focus_sessions").insert({
-        user_id: session.user.id,
-        subject_tag: subjectTag,
-        started_at: new Date(Date.now() - durationSeconds * 1000).toISOString(),
-        ended_at: new Date().toISOString(),
-        duration_seconds: durationSeconds,
-        completed_fully: completedFully,
-      });
-      breadcrumb("session", "focus_sessions insert ok", {
+      const entry = enqueueSession({
+        userId: session.user.id,
+        subjectTag,
         durationSeconds,
         completedFully,
       });
+      breadcrumb("session", "focus_sessions queued", {
+        durationSeconds,
+        completedFully,
+        id: entry.id,
+      });
     } catch (e) {
-      console.error("Session log error:", e);
-      breadcrumb("session", "focus_sessions insert failed", {
+      console.error("Session queue error:", e);
+      breadcrumb("session", "focus_sessions queue failed", {
         durationSeconds,
         completedFully,
       });
     }
+
+    // Fire and forget: navigation must not wait for the network, and the
+    // queue retries on its own until Supabase confirms the row.
+    void flushSessionQueue(session.user.id);
 
     if (!delayNavigation) {
       doNavigate();
@@ -565,29 +655,33 @@ function AppContent() {
                       role="menu"
                       className="absolute right-0 top-full z-50 mt-2 w-56 overflow-hidden rounded-2xl border border-white/[.08] bg-[#0d0f0c]/95 p-1.5 shadow-2xl backdrop-blur-2xl"
                     >
-                      <button
-                        role="menuitem"
-                        onClick={handleInstallClick}
-                        disabled={installed}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-bold text-stone-200 transition hover:bg-white/[.06] disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
-                      >
-                        {installed ? (
-                          <Check className="h-4 w-4 text-lime-300" />
-                        ) : (
-                          <Download className="h-4 w-4" />
-                        )}
-                        {installed
-                          ? "Installed"
-                          : deferredPrompt
-                            ? "Install app"
-                            : "Download app"}
-                      </button>
-                      {!installed && !deferredPrompt && showInstallHint && (
-                        <p className="px-3 pb-2 pt-1 text-[11px] leading-5 text-stone-500">
-                          {/iphone|ipad|ipod/i.test(navigator.userAgent)
-                            ? "Tap Share, then “Add to Home Screen”."
-                            : "Open the browser menu (⋮), then “Add to Home Screen” or “Install app”."}
-                        </p>
+                      {!nativePlatform && (
+                        <>
+                          <button
+                            role="menuitem"
+                            onClick={handleInstallClick}
+                            disabled={installed}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-bold text-stone-200 transition hover:bg-white/[.06] disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
+                          >
+                            {installed ? (
+                              <Check className="h-4 w-4 text-lime-300" />
+                            ) : (
+                              <Download className="h-4 w-4" />
+                            )}
+                            {installed
+                              ? "Installed"
+                              : deferredPrompt
+                                ? "Install app"
+                                : "Download app"}
+                          </button>
+                          {!installed && !deferredPrompt && showInstallHint && (
+                            <p className="px-3 pb-2 pt-1 text-[11px] leading-5 text-stone-500">
+                              {/iphone|ipad|ipod/i.test(navigator.userAgent)
+                                ? "Tap Share, then “Add to Home Screen”."
+                                : "Open the browser menu (⋮), then “Add to Home Screen” or “Install app”."}
+                            </p>
+                          )}
+                        </>
                       )}
                       <div className="mx-2 my-1 h-px bg-white/[.07]" />
                       <button
@@ -672,6 +766,7 @@ function AppContent() {
             )}
             {tab === "stats" && (
               <StatsScreen
+                key={statsVersion}
                 onStartTimer={() => setScreen("timer")}
                 onUpgrade={() => setScreen("premium")}
                 onNavigateToCompete={() => setTab("compete")}
@@ -792,6 +887,15 @@ function NavButton({
 }
 
 export default function App() {
+  // The launch splash lives in index.html so it paints before this bundle
+  // runs; it fades out once this first commit has been painted.
+  useEffect(() => {
+    const notify = (
+      window as unknown as { __valuableSplashReady?: () => void }
+    ).__valuableSplashReady;
+    if (notify) notify();
+  }, []);
+
   return (
     <AuthProvider>
       <PremiumConfigProvider>

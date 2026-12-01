@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isNativeApp } from "@/lib/externalLinks";
 import {
   buildVideoMask,
   DEFAULT_VIDEO_MASK,
@@ -18,6 +19,8 @@ import {
  * CSS mask: an opaque safe zone covers the tree and the top/sides fade out
  * to the box edges. No pixel of the video is ever recoloured.
  */
+const VIDEO_SRC = "/visuals/compete/tree-growth-2.mp4";
+
 export default function TreeVideo({
   transform,
   mask = DEFAULT_VIDEO_MASK,
@@ -36,16 +39,96 @@ export default function TreeVideo({
   const rafRef = useRef<number | null>(null);
   const { image, size, repeat } = useMemo(() => buildVideoMask(mask), [mask]);
 
+  // Native: Capacitor's WebViewLocalServer answers a Range request for a
+  // bundled asset with 206 + the right Content-Range header, but the body is
+  // the file from byte 0 (it never skips to the requested offset), so the
+  // demuxer can ask for the tail and get the head. A Blob makes the whole file
+  // in-memory seekable, which is what this clip needs: it is seek-driven (no
+  // playback), so every frame is a seek. The blob type is set explicitly - an
+  // empty MIME type is not sniffed by the WebView media stack - and the byte
+  // count is logged, so a truncated bundle is visible in `adb logcat`.
+  const nativePlatform = useMemo(() => isNativeApp(), []);
+  const [src, setSrc] = useState<string | null>(
+    nativePlatform ? null : VIDEO_SRC,
+  );
+  const [hasFrame, setHasFrame] = useState(!nativePlatform);
+
+  useEffect(() => {
+    if (!nativePlatform) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const controller =
+      typeof AbortController === "function" ? new AbortController() : null;
+    void fetch(VIDEO_SRC, controller ? { signal: controller.signal } : undefined)
+      .then((res) => {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.arrayBuffer();
+      })
+      .then((buffer) => {
+        if (cancelled) return;
+        const blob = new Blob([buffer], { type: "video/mp4" });
+        console.info("[tree-video] blob ready", blob.size, "bytes");
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch((err) => {
+        // Keep the card's own dark/soil background: the element stays hidden,
+        // so there is never a blank gap and never the grey play glyph.
+        console.error("[tree-video] could not load clip", err);
+      });
+    return () => {
+      cancelled = true;
+      controller?.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [nativePlatform]);
+
+  // A decoded frame can exist without `loadeddata` ever firing for a paused,
+  // seeked Blob in the Android WebView. Reveal on the media events *and* on a
+  // short fallback timer that checks readyState (HAVE_CURRENT_DATA or better),
+  // so a real frame is on screen but the placeholder never is.
+  useEffect(() => {
+    if (!nativePlatform || !src) return;
+    const video = videoRef.current;
+    if (!video) return;
+    const check = () => {
+      if (video.readyState >= 2) setHasFrame(true);
+    };
+    check();
+    const timer = window.setTimeout(check, 1500);
+    return () => window.clearTimeout(timer);
+  }, [nativePlatform, src]);
+
   const seekTo = useCallback((value: number) => {
     const video = videoRef.current;
     if (!video) return;
-    if (Number.isFinite(video.duration) && video.duration > 0) {
-      try {
-        video.currentTime = video.duration * value;
-      } catch {
-        /* slow mobile networks may reject early seeks — canplay retries */
-      }
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    // Never seek to exactly `duration`: at end-of-stream the WebView can finish
+    // the seek without decoding a frame, which would leave the tree blank at
+    // 100% progress. A few frames short always has a picture.
+    const time = Math.min(
+      Math.max(0, duration * value),
+      Math.max(0, duration - 0.08),
+    );
+    if (Math.abs(video.currentTime - time) < 0.01) return;
+    try {
+      video.currentTime = time;
+    } catch {
+      /* slow mobile networks may reject early seeks — canplay retries */
     }
+  }, []);
+
+  // Reveal only when the element actually holds a frame (HAVE_CURRENT_DATA or
+  // better): `seeked` can complete at the very end of a clip without one.
+  const markFrame = useCallback(() => {
+    const video = videoRef.current;
+    if (video && video.readyState >= 2) setHasFrame(true);
+  }, []);
+
+  const reportMediaError = useCallback(() => {
+    const error = videoRef.current?.error;
+    console.error("[tree-video] media error", error?.code, error?.message);
   }, []);
 
   // The first frame can arrive after metadata; always restore the latest
@@ -97,7 +180,91 @@ export default function TreeVideo({
       /* muted autoplay can still be blocked; first frame stays visible */
     });
     return () => video.removeEventListener("timeupdate", stopAtBloom);
-  }, [preview, seekTo]);
+  }, [preview, seekTo, src]);
+
+  // Android WebView can leave the element paused with no decoded frame when
+  // playback never started (and this MP4 keeps its moov atom at the end, so
+  // metadata arrives late). Chromium then paints its media placeholder - the
+  // big grey play glyph - over the dark card. Prime the first frame and retry
+  // on the first gesture / next foreground; the growth seek is untouched.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    let cancelled = false;
+    let primed = false;
+    let errorRetries = 0;
+
+    const prime = () => {
+      if (cancelled || primed) return;
+      try {
+        // WebView autoplay checks the attribute, not only the property.
+        video.muted = true;
+        video.setAttribute("muted", "");
+        video.setAttribute("playsinline", "");
+        video.setAttribute("webkit-playsinline", "");
+      } catch {
+        /* the property above is what playback uses */
+      }
+      let started: Promise<void> | undefined;
+      try {
+        started = video.play();
+      } catch {
+        return;
+      }
+      if (!started || typeof started.then !== "function") {
+        primed = true;
+        return;
+      }
+      void started
+        .then(() => {
+          if (cancelled) return;
+          primed = true;
+          // The preview ritual owns playback; the paused tree only needs one
+          // decoded frame, which is what removes the placeholder.
+          if (preview) return;
+          window.setTimeout(() => {
+            if (cancelled) return;
+            try {
+              video.pause();
+            } catch {
+              /* the frame is already painted */
+            }
+          }, 160);
+        })
+        .catch(() => {
+          /* blocked until a gesture - retried by the listeners below */
+        });
+    };
+
+    const retry = () => prime();
+    const onVisibility = () => {
+      if (!document.hidden) prime();
+    };
+    const onError = () => {
+      if (cancelled || errorRetries >= 1) return;
+      errorRetries += 1;
+      try {
+        video.load();
+      } catch {
+        /* keep whatever is painted */
+      }
+    };
+
+    prime();
+    video.addEventListener("loadeddata", retry);
+    video.addEventListener("canplay", retry);
+    video.addEventListener("pointerdown", retry);
+    video.addEventListener("error", onError);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      video.removeEventListener("loadeddata", retry);
+      video.removeEventListener("canplay", retry);
+      video.removeEventListener("pointerdown", retry);
+      video.removeEventListener("error", onError);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [preview]);
 
   // Ease the video playhead to the new progress instead of cutting to it.
   // The displayed value tracks every tick, while actual seeks are throttled
@@ -150,13 +317,22 @@ export default function TreeVideo({
   return (
     <video
       ref={videoRef}
-      src="/visuals/compete/tree-growth-2.mp4"
+      src={src ?? undefined}
       muted
       playsInline
+      controls={false}
+      disablePictureInPicture
       preload="auto"
       autoPlay={preview}
       loop={false}
-      className="absolute inset-0 h-full w-full object-cover"
+      onLoadedData={markFrame}
+      onCanPlay={markFrame}
+      onSeeked={markFrame}
+      onError={reportMediaError}
+      // Never show the native media placeholder (the big grey play glyph):
+      // the element stays transparent until a real frame is decoded, so the
+      // existing static background shows through instead.
+      className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${nativePlatform && !hasFrame ? "opacity-0" : "opacity-100"}`}
       style={{
         transform: `translate(${transform.x}%, ${transform.y}%) scale(${transform.zoom}) rotate(${transform.rot ?? 0}deg)`,
         // screen blend: the video's near-black background becomes exactly the

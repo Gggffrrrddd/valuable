@@ -1,5 +1,3 @@
-﻿@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -2322,6 +2320,35 @@ button .butterfly-constellation {
   .music-tabs button { font-size: 10px; line-height: 1.15; }
 }
 
+/* Inside the rotated focus stage the drawer is bound to the STAGE box, not
+   the portrait viewport: in a .mob-sim 100vw is the stage height and 100dvh is
+   its width, so the viewport-based rules above would push it half off-screen. */
+@media (pointer: coarse) and (orientation: portrait) and (max-width: 1023.5px) {
+  .mob-sim .music-drawer {
+    right: max(0.75rem, env(safe-area-inset-bottom));
+    bottom: max(0.75rem, env(safe-area-inset-left));
+    left: auto;
+    width: min(18rem, calc(100vw - 1.5rem));
+    max-height: calc(100vw - 1.5rem);
+    padding: 0.75rem;
+    border-radius: 1rem;
+  }
+  .mob-sim .music-drawer-header { margin-bottom: 0.5rem; }
+  .mob-sim .music-volume { margin-bottom: 0.65rem; }
+  .mob-sim .music-favorites { margin-bottom: 0.5rem; }
+  .mob-sim .music-tabs { margin-bottom: 0.5rem; }
+  .mob-sim .music-tabs button {
+    padding-top: 0.3rem;
+    padding-bottom: 0.3rem;
+  }
+  .mob-sim .music-track-row {
+    padding-top: 0.35rem;
+    padding-bottom: 0.35rem;
+    min-height: 2.5rem;
+  }
+  .mob-sim .music-track-icon { width: 1.75rem; height: 1.75rem; }
+}
+
 /* Portrait/tablet portrait: sit fully above the centered session pill. */
 @media (max-aspect-ratio: 1/1) {
   .music-drawer {
@@ -2441,6 +2468,23 @@ button .butterfly-constellation {
   .solar-system-focus-session .solar-session-extra {
     left: max(1rem, env(safe-area-inset-top));
     bottom: calc(max(1rem, env(safe-area-inset-left)) + 6.75rem);
+  }
+}
+
+/* Timer-only session on the rotated stage ("Just the timer", and the fallback
+   when a visual cannot load): the same .mob-sim box as the other visuals, so
+   100vw == stage height and the clock/controls are sized for landscape. */
+@media (pointer: coarse) and (orientation: portrait) and (max-width: 1023.5px) {
+  .minimal-timer.mob-sim > div:first-child {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    padding-bottom: max(4.25rem, env(safe-area-inset-bottom));
+    gap: 0.75rem;
+  }
+  .minimal-timer.mob-sim .minimal-clock {
+    max-height: calc(100vw - 5rem);
+  }
+  .minimal-timer.mob-sim .minimal-clock .flip-clock {
+    zoom: 0.85;
   }
 }
 

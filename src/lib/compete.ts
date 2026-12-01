@@ -1,4 +1,6 @@
 import { supabase } from "./supabase";
+import { isNetworkError } from "./networkErrors";
+import { readUserCache, writeUserCache } from "./offlineCache";
 import type { CompeteGoal } from "../types";
 
 /**
@@ -71,8 +73,21 @@ export async function fetchActiveGoal(
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (error) throw error;
-  return (data as CompeteGoal) ?? null;
+  if (error) {
+    // Offline: reuse the last goal we fetched. A cached null goal is a real
+    // answer ("no goal yet"), so the wrapper keeps it distinct from no cache.
+    if (isNetworkError(error)) {
+      const cached = readUserCache<{ goal: CompeteGoal | null }>(
+        userId,
+        "goal",
+      );
+      if (cached) return cached.goal ?? null;
+    }
+    throw error;
+  }
+  const goal = (data as CompeteGoal) ?? null;
+  writeUserCache(userId, "goal", { goal });
+  return goal;
 }
 
 export async function createGoal(

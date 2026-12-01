@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown, Loader2, Sparkles, Sprout, Trophy } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import { readLiveFocusElapsedMs } from "@/lib/localSession";
 import TreeScene from "@/components/compete/TreeScene";
 import DreamPicker from "@/components/compete/DreamPicker";
@@ -661,7 +662,11 @@ function SetupForm({
       await onCreated(goal);
     } catch (e) {
       console.error("Create goal error:", e);
-      setError("Could not plant your goal. Try again.");
+      setError(
+        isNetworkError(e)
+          ? NETWORK_ERROR_MESSAGE
+          : "Could not plant your goal. Try again.",
+      );
     } finally {
       setSubmitting(false);
     }

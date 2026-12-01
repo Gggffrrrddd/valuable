@@ -7,9 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { supabase } from "./supabase";
+import { supabase, supabaseConfigured } from "./supabase";
 import { continueWithGoogle as startGoogleOAuth } from "./googleAuth";
 import { EMAIL_SEND_FALLBACK, isEmailSendError } from "./authErrors";
+import { NETWORK_ERROR_MESSAGE, isNetworkError } from "./networkErrors";
+import { clearUserCache, readUserCache, writeUserCache } from "./offlineCache";
 import type { AvatarCharacter, Profile } from "../types";
 
 interface AuthContextValue {
@@ -46,10 +48,21 @@ interface AuthResult {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+const NOT_CONFIGURED_MESSAGE =
+  "This build is missing its backend settings, so accounts cannot load. Install a build made with the app environment variables.";
+
+/** Network failures get the one shared message; every other text is kept. */
 function errorMsg(error: unknown): string {
+  if (isNetworkError(error)) return NETWORK_ERROR_MESSAGE;
   return error instanceof Error
     ? error.message
     : "Something went wrong. Please try again.";
+}
+
+/** Email delivery and network failures first, then the untouched message. */
+function deliveryErrorMsg(error: unknown): string {
+  if (isNetworkError(error)) return NETWORK_ERROR_MESSAGE;
+  return isEmailSendError(error) ? EMAIL_SEND_FALLBACK : errorMsg(error);
 }
 
 /** Remove OAuth code/hash after a successful redirect without touching app state. */
@@ -81,15 +94,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .eq("id", userId)
       .maybeSingle();
     if (error) {
+      // Offline: the signed-in identity stays readable from this user's cache.
+      // Any other failure (auth, RLS) keeps the current behaviour.
+      if (isNetworkError(error)) {
+        const cached = readUserCache<Profile>(userId, "profile");
+        if (cached) {
+          setProfile(cached);
+          return cached;
+        }
+      }
       console.error("Profile load error:", error.message);
       return null;
     }
     setProfile(data as Profile | null);
+    if (data) writeUserCache(userId, "profile", data as Profile);
     return data as Profile | null;
   }
 
   useEffect(() => {
     let mounted = true;
+
+    if (!supabaseConfigured) {
+      console.error(NOT_CONFIGURED_MESSAGE);
+      setLoading(false);
+      return () => {
+        mounted = false;
+      };
+    }
 
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
@@ -195,6 +226,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     password: string,
     displayName: string,
   ): Promise<AuthResult> {
+    if (!supabaseConfigured) return { error: NOT_CONFIGURED_MESSAGE };
     let result: Awaited<ReturnType<typeof supabase.auth.signUp>>;
     try {
       result = await supabase.auth.signUp({
@@ -204,13 +236,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     } catch (error) {
       return {
-        error: isEmailSendError(error) ? EMAIL_SEND_FALLBACK : errorMsg(error),
+        error: deliveryErrorMsg(error),
       };
     }
     const { data, error } = result;
     if (error) {
       return {
-        error: isEmailSendError(error) ? EMAIL_SEND_FALLBACK : error.message,
+        error: deliveryErrorMsg(error),
       };
     }
     // Supabase returns an empty identities array when the email already exists.
@@ -232,6 +264,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function signIn(email: string, password: string): Promise<AuthResult> {
+    if (!supabaseConfigured) return { error: NOT_CONFIGURED_MESSAGE };
     const { data, error } = await supabase.auth.signInWithPassword({
       email,
       password,
@@ -248,7 +281,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (message.includes("invalid login credentials")) {
         return { error: "Email or password is incorrect." };
       }
-      return { error: error.message };
+      return { error: deliveryErrorMsg(error) };
     }
     if (data.user) await loadProfile(data.user.id);
     return { error: null };
@@ -263,7 +296,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       token: token.trim(),
       type: "signup",
     });
-    if (error) return { error: error.message };
+    if (error) return { error: deliveryErrorMsg(error) };
     if (data.session?.user) await loadProfile(data.session.user.id);
     return { error: null };
   }
@@ -273,13 +306,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { error } = await supabase.auth.resend({ type: "signup", email });
       if (error) {
         return {
-          error: isEmailSendError(error) ? EMAIL_SEND_FALLBACK : error.message,
+          error: deliveryErrorMsg(error),
         };
       }
       return { error: null };
     } catch (error) {
       return {
-        error: isEmailSendError(error) ? EMAIL_SEND_FALLBACK : errorMsg(error),
+        error: deliveryErrorMsg(error),
       };
     }
   }
@@ -289,13 +322,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { error } = await supabase.auth.resetPasswordForEmail(email);
       if (error) {
         return {
-          error: isEmailSendError(error) ? EMAIL_SEND_FALLBACK : error.message,
+          error: deliveryErrorMsg(error),
         };
       }
       return { error: null };
     } catch (error) {
       return {
-        error: isEmailSendError(error) ? EMAIL_SEND_FALLBACK : errorMsg(error),
+        error: deliveryErrorMsg(error),
       };
     }
   }
@@ -318,7 +351,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     if (error) {
       setPasswordRecovery(false);
-      return { error: error.message };
+      return { error: deliveryErrorMsg(error) };
     }
     if (data.session?.user) await loadProfile(data.session.user.id);
     return { error: null };
@@ -326,12 +359,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function updatePassword(password: string): Promise<AuthResult> {
     const { error } = await supabase.auth.updateUser({ password });
-    if (error) return { error: error.message };
+    if (error) return { error: deliveryErrorMsg(error) };
     return { error: null };
   }
 
   async function signOut() {
-    await supabase.auth.signOut();
+    const userId = session?.user?.id ?? currentUserIdRef.current;
+    try {
+      await supabase.auth.signOut();
+    } catch (error) {
+      console.warn("Sign out request failed:", error);
+    }
+    // Cached screens belong to this user only. The focus-session queue keeps
+    // its own key and is deliberately left alone.
+    clearUserCache(userId);
     setProfile(null);
   }
 
@@ -345,7 +386,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .from("profiles")
       .update({ avatar_character: character, character_chosen: true })
       .eq("id", session.user.id);
-    if (error) return { error: error.message };
+    if (error) return { error: deliveryErrorMsg(error) };
     await loadProfile(session.user.id);
     return { error: null };
   }
