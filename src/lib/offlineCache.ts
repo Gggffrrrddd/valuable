@@ -7,9 +7,9 @@
 const CACHE_VERSION = "v1";
 const CACHE_PREFIX = "valuable:cache:" + CACHE_VERSION + ":";
 
-export type CachedName = "profile" | "subjects" | "goal";
+export type CachedName = "profile" | "subjects" | "goal" | "stats";
 
-const CACHE_NAMES: CachedName[] = ["profile", "subjects", "goal"];
+const CACHE_NAMES: CachedName[] = ["profile", "subjects", "goal", "stats"];
 
 interface CacheEnvelope<T> {
   at: number;

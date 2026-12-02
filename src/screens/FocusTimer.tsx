@@ -1008,7 +1008,9 @@ export default function FocusTimer({
 
         {/* See your friends — peeks at the study table while the timer runs on */}
         {onOpenStudyTable && phase !== "completing" && (
-          <div className="absolute bottom-6 right-5 z-20 flex flex-col items-end gap-3">
+          <div
+            className={`absolute bottom-6 right-5 flex flex-col items-end gap-3 ${visualTheme === "solar-system" ? "z-[55]" : "z-20"}`}
+          >
             <button
               type="button"
               onClick={onOpenStudyTable}

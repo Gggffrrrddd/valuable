@@ -1,4 +1,6 @@
 import { supabase } from "./supabase";
+import { readUserCache, writeUserCache } from "./offlineCache";
+import { readQueuedSessions } from "./sessionQueue";
 import type { FocusSession } from "../types";
 
 export interface Stats {
@@ -38,6 +40,105 @@ export interface Stats {
   }[];
 }
 
+/**
+ * The columns the Stats maths needs. Also the exact shape cached for offline
+ * viewing, so the cached path and the online path share one computation.
+ */
+export type StatsSession = Pick<
+  FocusSession,
+  "id" | "started_at" | "duration_seconds" | "completed_fully" | "subject_tag"
+>;
+
+/** Compact cached row: [id, started_at, seconds, completed, subject_tag]. */
+type CachedStatsRow = [string, string, number, boolean, string | null];
+
+interface CachedStatsSnapshot {
+  rows: CachedStatsRow[];
+  /** Names of subjects archived at fetch time (the chart hides them). */
+  archived: string[];
+  /** Whether a Compete goal had already been completed at fetch time. */
+  goal: boolean;
+}
+
+const STATS_CACHE_NAME = "stats";
+
+function cacheStatsSnapshot(
+  userId: string,
+  sessions: StatsSession[],
+  archivedSubjectNames: Set<string>,
+  hasCompletedGoal: boolean,
+): void {
+  if (!userId) return;
+  const rows: CachedStatsRow[] = sessions.map((s) => [
+    String(s.id),
+    String(s.started_at),
+    Number(s.duration_seconds) || 0,
+    Boolean(s.completed_fully),
+    s.subject_tag ?? null,
+  ]);
+  const snapshot: CachedStatsSnapshot = {
+    rows,
+    archived: Array.from(archivedSubjectNames),
+    goal: hasCompletedGoal,
+  };
+  writeUserCache(userId, STATS_CACHE_NAME, snapshot);
+}
+
+/**
+ * Rebuild Stats from the last successful load, with this user's still-pending
+ * queued sessions merged in so a session finished offline shows immediately.
+ *
+ * Rows are de-duplicated by session id — queue entries carry the same uuid as
+ * the Supabase row — so nothing is ever counted twice, before or after the
+ * queue flushes. The queue is only read here, never written.
+ */
+export function readOfflineStats(userId: string): Stats | null {
+  if (!userId) return null;
+  const snapshot = readUserCache<CachedStatsSnapshot>(userId, STATS_CACHE_NAME);
+  if (!snapshot || !Array.isArray(snapshot.rows)) return null;
+
+  const sessions: StatsSession[] = [];
+  const seen = new Set<string>();
+
+  for (const row of snapshot.rows) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const id = typeof row[0] === "string" ? row[0] : "";
+    const startedAt = typeof row[1] === "string" ? row[1] : "";
+    if (!id || !startedAt) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    sessions.push({
+      id,
+      started_at: startedAt,
+      duration_seconds: typeof row[2] === "number" ? row[2] : 0,
+      completed_fully: Boolean(row[3]),
+      subject_tag: typeof row[4] === "string" ? row[4] : null,
+    });
+  }
+
+  for (const queued of readQueuedSessions(userId)) {
+    // Only sessions that will actually reach Supabase, so the offline numbers
+    // match the ones that come back after the next sync.
+    if (queued.failed) continue;
+    if (seen.has(queued.id)) continue;
+    seen.add(queued.id);
+    sessions.push({
+      id: queued.id,
+      started_at: queued.startedAt,
+      duration_seconds: queued.durationSeconds,
+      completed_fully: queued.completedFully,
+      subject_tag: queued.subjectTag,
+    });
+  }
+
+  if (sessions.length === 0) return null;
+  return computeStats(
+    sessions,
+    new Set(snapshot.archived ?? []),
+    Boolean(snapshot.goal),
+  );
+}
+
 function dateKey(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
@@ -47,7 +148,7 @@ export async function fetchStats(userId: string): Promise<Stats> {
   // In a massive production app, we'd paginate or use RPC, but this is fine for now.
   const { data, error } = await supabase
     .from("focus_sessions")
-    .select("started_at, duration_seconds, completed_fully, subject_tag")
+    .select("id, started_at, duration_seconds, completed_fully, subject_tag")
     .eq("user_id", userId)
     .order("started_at", { ascending: false });
 
@@ -84,11 +185,21 @@ export async function fetchStats(userId: string): Promise<Stats> {
     /* completion migration missing — badge simply stays locked */
   }
 
-  const sessions = (data || []) as Pick<
-    FocusSession,
-    "started_at" | "duration_seconds" | "completed_fully" | "subject_tag"
-  >[];
+  const sessions = (data || []) as StatsSession[];
 
+  cacheStatsSnapshot(userId, sessions, archivedSubjectNames, hasCompletedGoal);
+  return computeStats(sessions, archivedSubjectNames, hasCompletedGoal);
+}
+
+/**
+ * The Stats maths, kept pure so the online fetch and the offline cache both
+ * run the exact same code over the exact same row shape.
+ */
+export function computeStats(
+  sessions: StatsSession[],
+  archivedSubjectNames: Set<string>,
+  hasCompletedGoal: boolean,
+): Stats {
   const now = new Date();
   const todayStr = dateKey(now);
 
@@ -302,6 +413,7 @@ export async function fetchStats(userId: string): Promise<Stats> {
     milestones,
   };
 }
+
 
 function buildDayArray(days: number, dayMap: Map<string, number>) {
   const arr: { date: string; minutes: number }[] = [];

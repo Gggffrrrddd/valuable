@@ -278,6 +278,15 @@ export async function flushSessionQueue(userId: string): Promise<FlushResult> {
   return run;
 }
 
+/**
+ * Read-only view of one user's pending entries, for screens that show local
+ * data before it is synced. Never writes.
+ */
+export function readQueuedSessions(userId: string): QueuedSession[] {
+  if (!userId) return [];
+  return readQueue().filter((entry) => entry.userId === userId);
+}
+
 /** Drop every queued session of one user (account deletion). */
 export function clearSessionQueueForUser(userId: string): void {
   writeQueue(readQueue().filter((entry) => entry.userId !== userId));

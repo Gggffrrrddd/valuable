@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
-import { fetchStats, type Stats } from "@/lib/stats";
+import { fetchStats, readOfflineStats, type Stats } from "@/lib/stats";
+import { SESSION_QUEUE_SYNCED_EVENT } from "@/lib/sessionQueue";
 import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import {
   fetchActiveGoal,
@@ -313,21 +314,61 @@ export default function StatsScreen({
   const [compete, setCompete] = useState<CompeteSummary | null>(null);
   const [hasGoal, setHasGoal] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
 
   useEffect(() => {
     if (!session) return;
-    setLoading(true);
-    setLoadError(null);
-    fetchStats(session.user.id)
-      .then((next) => {
-        setStats(next);
+    const userId = session.user.id;
+    let cancelled = false;
+
+    // `initial` shows the spinner; later reloads (back online, queue synced)
+    // refresh silently so the screen never flashes.
+    const load = async (initial: boolean) => {
+      if (initial) {
+        setLoading(true);
         setLoadError(null);
-      })
-      .catch((e) => {
+      }
+      try {
+        const next = await fetchStats(userId);
+        if (cancelled) return;
+        setStats(next);
+        setOffline(false);
+        setLoadError(null);
+      } catch (e) {
         console.error("Stats error:", e);
-        if (isNetworkError(e)) setLoadError(NETWORK_ERROR_MESSAGE);
-      })
-      .finally(() => setLoading(false));
+        if (!isNetworkError(e) || cancelled) return;
+        // Network died: fall back to the last snapshot on this phone, with
+        // any sessions still waiting in the queue merged in.
+        const cached = readOfflineStats(userId);
+        if (cached) {
+          setStats(cached);
+          setOffline(true);
+          setLoadError(null);
+        } else {
+          setOffline(false);
+          setLoadError(NETWORK_ERROR_MESSAGE);
+        }
+      } finally {
+        if (!cancelled && initial) setLoading(false);
+      }
+    };
+
+    void load(true);
+
+    const reload = () => {
+      void load(false);
+    };
+    const onSynced = (event: Event) => {
+      const detail = (event as CustomEvent<{ userId?: string }>).detail;
+      if (!detail || !detail.userId || detail.userId === userId) reload();
+    };
+    window.addEventListener("online", reload);
+    window.addEventListener(SESSION_QUEUE_SYNCED_EVENT, onSynced);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", reload);
+      window.removeEventListener(SESSION_QUEUE_SYNCED_EVENT, onSynced);
+    };
   }, [session]);
 
   useEffect(() => {
@@ -482,6 +523,11 @@ export default function StatsScreen({
         A clear view of the practice you&apos;re building, one focused minute at
         a time.
       </p>
+      {offline && (
+        <p className="-mt-4 mb-4 text-[11px] text-slate-500">
+          Offline. Showing your saved stats.
+        </p>
+      )}
 
       {/* 1. HEADER STATS ROW */}
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
