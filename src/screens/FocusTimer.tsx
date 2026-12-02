@@ -44,6 +44,11 @@ import { useEntitlement } from "@/lib/premium/useEntitlement";
 import { isFeatureLocked, visualFeature } from "@/lib/premium/features";
 import { openPremiumPage } from "@/lib/premium/openPremium";
 import { setSessionPaused, stopAndReset } from "@/lib/studyMusicEngine";
+import { enableForSession, restoreAfterSession } from "@/lib/focusDnd";
+import {
+  cancelSessionEndAlert,
+  scheduleSessionEndAlert,
+} from "@/lib/focusAlerts";
 import { LEAF_OPTIONS, LEAF_STORAGE_KEY } from "@/components/leafOptions";
 import {
   FOCUS_VISUAL_THEMES,
@@ -251,6 +256,41 @@ export default function FocusTimer({
     else setSessionPaused(phase === "paused");
   }, [phase]);
 
+  // Native-only: Do Not Disturb follows the session, and exactly one
+  // end-of-session notification tracks the same end time. Every non-focus
+  // phase (paused, completing, config) restores DND and drops the alert,
+  // so pause, finish, quit and a reload all land here; unmount and pagehide
+  // cover leaving the session screen by any route.
+  const wasFocusRef = useRef(false);
+  useEffect(() => {
+    if (phase === "focus") {
+      wasFocusRef.current = true;
+      void enableForSession();
+      const s = readStoredSession();
+      if (s) void scheduleSessionEndAlert(s.startMs + s.durationMs + s.pausedTotalMs);
+    } else {
+      void restoreAfterSession();
+      void cancelSessionEndAlert();
+    }
+  }, [phase]);
+
+  // Backgrounding the app is NOT an exit: the session keeps running, so DND
+  // and the pending alert must survive it. Only a real unload (reload, kill)
+  // or an unmount of the session screen restores here.
+  useEffect(() => {
+    const onPageHide = () => {
+      void restoreAfterSession();
+      void cancelSessionEndAlert();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      if (wasFocusRef.current) {
+        void restoreAfterSession();
+        void cancelSessionEndAlert();
+      }
+    };
+  }, []);
   // Asset/video load errors cannot be caught by an error boundary.
   useEffect(() => {
     if (minimalMode || !["focus", "paused", "completing"].includes(phase))

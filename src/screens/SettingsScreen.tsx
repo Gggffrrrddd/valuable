@@ -12,6 +12,7 @@ import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import { clearSessionQueueForUser } from "@/lib/sessionQueue";
 import SettingsSubjects from "@/components/SettingsSubjects";
+import SettingsFocus from "@/components/SettingsFocus";
 import { handleLegalLink } from "@/lib/legalDocs";
 import { isNativeApp } from "@/lib/externalLinks";
 import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
@@ -109,6 +110,8 @@ export default function SettingsScreen({ onBack }: SettingsScreenProps) {
             </div>
           </div>
         </section>
+
+        <SettingsFocus />
 
         <SettingsSubjects />
 

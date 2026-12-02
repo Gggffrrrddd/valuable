@@ -3,6 +3,7 @@ import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { initSystemBars } from "@/lib/systemBars";
+import { restoreAfterSession } from "@/lib/focusDnd";
 import {
   SESSION_QUEUE_SYNCED_EVENT,
   enqueueSession,
@@ -302,6 +303,30 @@ function AppContent() {
   // re-applied whenever the app comes back to the foreground.
   useEffect(() => {
     initSystemBars();
+  }, []);
+
+  // A session that died with the app (force-stop, update, WebView crash) must
+  // not leave the phone silenced: restore as soon as the app is up and every
+  // time it returns to the foreground, unless a session is really running.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const reconcile = () => {
+      const live = readStoredSession();
+      if (!live || live.remainingMs <= 0) void restoreAfterSession();
+    };
+    reconcile();
+    let disposed = false;
+    let handle: { remove: () => Promise<void> } | undefined;
+    void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) reconcile();
+    }).then((listener) => {
+      if (disposed) void listener.remove();
+      else handle = listener;
+    });
+    return () => {
+      disposed = true;
+      void handle?.remove();
+    };
   }, []);
 
   // Offline-safe session queue: flush as soon as auth is ready (app
