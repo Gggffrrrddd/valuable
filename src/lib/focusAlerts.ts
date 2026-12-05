@@ -1,11 +1,30 @@
 import { Capacitor } from "@capacitor/core";
 import { readFocusPrefs } from "./focusPrefs";
+import {
+  SESSION_END_ALERT_BODY,
+  SESSION_END_ALERT_TITLE,
+  cancelEnd,
+  scheduleEnd,
+} from "./focusDnd";
 
-/** High-importance channel created once for the end-of-session alert. */
-export const SESSION_ALERT_CHANNEL_ID = "valuable_session_alerts";
+/**
+ * End-of-session alert, delivered natively on Android.
+ *
+ * Why not @capacitor/local-notifications any more: a normal notification is
+ * silenced by "Alarms only", and only an alarm-typed channel is let through.
+ * The plugin hardcodes AudioAttributes USAGE_NOTIFICATION for every channel it
+ * creates (node_modules/@capacitor/local-notifications/.../
+ * NotificationChannelManager.kt:86-91) and exposes no category field, so the
+ * alert is posted from FocusDndAlarmReceiver on the USAGE_ALARM channel
+ * "valuable_session_alarm_v1" instead. The plugin is still used for the
+ * POST_NOTIFICATIONS permission flow and to purge notifications scheduled by
+ * older builds.
+ */
+export const SESSION_ALERT_CHANNEL_ID = "valuable_session_alarm_v1";
 export const SESSION_ALERT_NOTIFICATION_ID = 4201;
-/** res/raw clip so the channel actually has a sound on Android 8+. */
-const SESSION_ALERT_SOUND = "valuable_session_end.wav";
+/* The old channel ("valuable_session_alerts") is deleted natively in
+   FocusDndPlugin.ensureNotificationChannel(); Android cannot change a
+   channel's audio attributes in place. */
 
 function isAndroid(): boolean {
   try {
@@ -20,30 +39,33 @@ async function plugin() {
   return mod.LocalNotifications;
 }
 
-let channelReady = false;
+let legacyPurged = false;
 
-/** Channel settings are immutable after creation, so this runs once. */
-async function ensureChannel(): Promise<void> {
-  if (channelReady) return;
+/**
+ * Drops the one notification an older build may still have queued in the
+ * plugin's own store (id 4201). Runs once per app launch: after this build,
+ * nothing schedules through the plugin any more.
+ */
+async function purgeLegacyAlert(): Promise<void> {
+  if (legacyPurged) return;
+  legacyPurged = true;
   try {
     const LocalNotifications = await plugin();
-    await LocalNotifications.createChannel({
-      id: SESSION_ALERT_CHANNEL_ID,
-      name: "Session complete",
-      description: "Tells you when a focus session ends.",
-      importance: 5,
-      sound: SESSION_ALERT_SOUND,
-      vibration: true,
+    await LocalNotifications.cancel({
+      notifications: [{ id: SESSION_ALERT_NOTIFICATION_ID }],
     });
-    channelReady = true;
-  } catch (e) {
-    console.warn("Session alert channel unavailable", e);
+  } catch {
+    /* nothing scheduled, or the plugin is unavailable */
   }
 }
 
+/**
+ * Kept for callers (Settings toggling the alert on): the channel itself is
+ * created natively in FocusDndPlugin.load(), so this only clears leftovers.
+ */
 export async function ensureSessionAlertChannel(): Promise<void> {
   if (!isAndroid()) return;
-  await ensureChannel();
+  await purgeLegacyAlert();
 }
 
 /**
@@ -66,58 +88,32 @@ export async function requestSessionAlertPermission(): Promise<boolean> {
   }
 }
 
-/** Drops any pending alert; safe when none exists. */
+/** Drops the pending end alarm (and any legacy plugin alert). Safe when none. */
 export async function cancelSessionEndAlert(): Promise<void> {
   if (!isAndroid()) return;
-  try {
-    const LocalNotifications = await plugin();
-    await LocalNotifications.cancel({
-      notifications: [{ id: SESSION_ALERT_NOTIFICATION_ID }],
-    });
-  } catch {
-    /* nothing scheduled, or the plugin is unavailable */
-  }
+  await cancelEnd();
+  await purgeLegacyAlert();
 }
 
 /**
- * Schedules exactly one alert for the session end time. Any previous one is
- * cancelled first, so pausing/resuming or re-computing the end time can never
- * leave two notifications queued.
+ * Schedules exactly one alert for the session end time. The native side
+ * replaces any previous alarm, so pausing/resuming or re-computing the end
+ * time can never leave two notifications queued.
+ *
+ * The alarm is armed even when the alert toggle is off but DND is on (the
+ * receiver then only restores DND); with both off nothing is armed at all.
  */
 export async function scheduleSessionEndAlert(endsAtMs: number): Promise<void> {
   if (!isAndroid()) return;
-  const prefs = readFocusPrefs();
-  if (!prefs.alert) {
-    await cancelSessionEndAlert();
-    return;
+  await purgeLegacyAlert();
+  if (readFocusPrefs().alert) {
+    // Never blocks the schedule: a denied permission only costs the
+    // notification, not the DND restore at the end of the session.
+    await requestSessionAlertPermission();
   }
-  if (!Number.isFinite(endsAtMs) || endsAtMs <= Date.now()) {
-    await cancelSessionEndAlert();
-    return;
-  }
-  await cancelSessionEndAlert();
-  const granted = await requestSessionAlertPermission();
-  if (!granted) return;
-  await ensureChannel();
-  try {
-    const LocalNotifications = await plugin();
-    await LocalNotifications.schedule({
-      notifications: [
-        {
-          id: SESSION_ALERT_NOTIFICATION_ID,
-          title: "Session complete",
-          body: "Your focus session is over — time for a break.",
-          channelId: SESSION_ALERT_CHANNEL_ID,
-          isExactNotification: true,
-          schedule: {
-            at: new Date(Math.max(Date.now() + 1000, endsAtMs)),
-            allowWhileIdle: true,
-          },
-        },
-      ],
-    });
-  } catch (e) {
-    // Denied exact-alarm permission or anything else: no alert, no crash.
-    console.warn("Session end alert not scheduled", e);
-  }
+  await scheduleEnd({
+    atMs: endsAtMs,
+    title: SESSION_END_ALERT_TITLE,
+    body: SESSION_END_ALERT_BODY,
+  });
 }

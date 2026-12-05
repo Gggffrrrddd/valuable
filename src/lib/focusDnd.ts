@@ -6,10 +6,29 @@ interface FocusDndNative {
   openAccessSettings(): Promise<void>;
   enable(): Promise<{ changed: boolean; previous: number }>;
   restore(): Promise<void>;
+  scheduleEnd(options: {
+    atMs: number;
+    title: string;
+    body: string;
+    notify: boolean;
+  }): Promise<{ scheduled: boolean }>;
+  cancelEnd(): Promise<void>;
 }
 
 /** Custom Android plugin: android/app/.../FocusDndPlugin.java */
 const FocusDnd = registerPlugin<FocusDndNative>("FocusDnd");
+
+/** Default copy for the native end-of-session notification. */
+export const SESSION_END_ALERT_TITLE = "Session complete";
+export const SESSION_END_ALERT_BODY =
+  "Your focus session is over — time for a break.";
+
+export interface SessionEndAlarm {
+  /** Absolute wall-clock end time, in ms. */
+  atMs: number;
+  title?: string;
+  body?: string;
+}
 
 export function isSupported(): boolean {
   try {
@@ -71,5 +90,49 @@ export async function restoreAfterSession(): Promise<void> {
     await FocusDnd.restore();
   } catch (e) {
     console.warn("Focus DND restore failed", e);
+  }
+}
+
+/**
+ * Arms exactly one native alarm at the session end. The receiver behind it
+ * restores DND and posts the alert, so both happen even when the WebView is
+ * backgrounded, frozen or killed.
+ *
+ * Reads the two device-local toggles itself: with both off nothing is armed,
+ * and the notification is only posted when the alert toggle is on (the DND
+ * restore is then a natural no-op, because enableForSession() never muted).
+ * Re-arming replaces the previous alarm, so pause/resume cannot leave two.
+ */
+export async function scheduleEnd(alarm: SessionEndAlarm): Promise<void> {
+  if (!isSupported()) return;
+  if (!Number.isFinite(alarm.atMs) || alarm.atMs <= Date.now()) {
+    await cancelEnd();
+    return;
+  }
+  const prefs = readFocusPrefs();
+  if (!prefs.dnd && !prefs.alert) {
+    await cancelEnd();
+    return;
+  }
+  try {
+    await FocusDnd.scheduleEnd({
+      atMs: alarm.atMs,
+      title: alarm.title ?? SESSION_END_ALERT_TITLE,
+      body: alarm.body ?? SESSION_END_ALERT_BODY,
+      notify: prefs.alert,
+    });
+  } catch (e) {
+    // Best effort: the in-app completion path still finishes the session.
+    console.warn("Session end alarm not scheduled", e);
+  }
+}
+
+/** Drops the native end alarm. Never throws; safe when none is armed. */
+export async function cancelEnd(): Promise<void> {
+  if (!isSupported()) return;
+  try {
+    await FocusDnd.cancelEnd();
+  } catch {
+    /* nothing armed, or the plugin is unavailable */
   }
 }

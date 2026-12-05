@@ -23,6 +23,13 @@
             </intent-filter>
         </activity>
 
+        <!-- End-of-session alarm: restores Do Not Disturb and posts the alert
+             even when the WebView is backgrounded, frozen or gone. Not
+             exported - only our own PendingIntent can trigger it. -->
+        <receiver
+            android:name=".FocusDndAlarmReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

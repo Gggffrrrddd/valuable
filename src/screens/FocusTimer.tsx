@@ -44,7 +44,12 @@ import { useEntitlement } from "@/lib/premium/useEntitlement";
 import { isFeatureLocked, visualFeature } from "@/lib/premium/features";
 import { openPremiumPage } from "@/lib/premium/openPremium";
 import { setSessionPaused, stopAndReset } from "@/lib/studyMusicEngine";
-import { enableForSession, restoreAfterSession } from "@/lib/focusDnd";
+import {
+  cancelEnd,
+  enableForSession,
+  restoreAfterSession,
+  scheduleEnd,
+} from "@/lib/focusDnd";
 import {
   cancelSessionEndAlert,
   scheduleSessionEndAlert,
@@ -257,37 +262,54 @@ export default function FocusTimer({
   }, [phase]);
 
   // Native-only: Do Not Disturb follows the session, and exactly one
-  // end-of-session notification tracks the same end time. Every non-focus
-  // phase (paused, completing, config) restores DND and drops the alert,
-  // so pause, finish, quit and a reload all land here; unmount and pagehide
-  // cover leaving the session screen by any route.
+  // end-of-session alarm tracks the same end time. Every non-focus phase
+  // (paused, completing, config) restores DND and drops the alert, so pause,
+  // finish, quit and a reload all land here; unmount covers leaving the
+  // session screen, and the native alarm covers the WebView being killed.
   const wasFocusRef = useRef(false);
   useEffect(() => {
     if (phase === "focus") {
       wasFocusRef.current = true;
       void enableForSession();
       const s = readStoredSession();
-      if (s) void scheduleSessionEndAlert(s.startMs + s.durationMs + s.pausedTotalMs);
+      if (s) {
+        const endsAtMs = s.startMs + s.durationMs + s.pausedTotalMs;
+        void scheduleSessionEndAlert(endsAtMs);
+        // Belt and braces: the same end time is armed natively too, so the DND
+        // restore and the alert happen even if the WebView is frozen or killed.
+        void scheduleEnd({ atMs: endsAtMs });
+      }
     } else {
       void restoreAfterSession();
       void cancelSessionEndAlert();
+      // Every non-focus phase drops the native alarm as well (paused,
+      // completing, config, quit); resuming re-arms it via the branch above.
+      void cancelEnd();
     }
   }, [phase]);
 
   // Backgrounding the app is NOT an exit: the session keeps running, so DND
   // and the pending alert must survive it. Only a real unload (reload, kill)
   // or an unmount of the session screen restores here.
+  //
+  // Android's WebView can report pagehide when the app is merely backgrounded,
+  // and unmuting the phone there would defeat the whole session. The native
+  // end alarm covers real unloads, so the listener stays web-only; unmount
+  // (leaving the session screen) still restores on both platforms.
   useEffect(() => {
+    const native = Capacitor.isNativePlatform();
     const onPageHide = () => {
       void restoreAfterSession();
       void cancelSessionEndAlert();
+      void cancelEnd();
     };
-    window.addEventListener("pagehide", onPageHide);
+    if (!native) window.addEventListener("pagehide", onPageHide);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
       if (wasFocusRef.current) {
         void restoreAfterSession();
         void cancelSessionEndAlert();
+        void cancelEnd();
       }
     };
   }, []);
