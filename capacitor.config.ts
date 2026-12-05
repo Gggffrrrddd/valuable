@@ -37,6 +37,16 @@ const config: CapacitorConfig = {
       style: 'DARK',
       hidden: false,
     },
+    // Native Google sign-in is Android-only; the other providers stay off so
+    // the Facebook/Apple/Twitter SDKs (and their permissions) never ship.
+    SocialLogin: {
+      providers: {
+        google: true,
+        facebook: false,
+        apple: false,
+        twitter: false,
+      },
+    },
   },
 };
 

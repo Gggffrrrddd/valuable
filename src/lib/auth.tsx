@@ -8,7 +8,10 @@ import {
 } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, supabaseConfigured } from "./supabase";
-import { continueWithGoogle as startGoogleOAuth } from "./googleAuth";
+import {
+  continueWithGoogle as startGoogleOAuth,
+  signOutNativeGoogle,
+} from "./googleAuth";
 import { EMAIL_SEND_FALLBACK, isEmailSendError } from "./authErrors";
 import { NETWORK_ERROR_MESSAGE, isNetworkError } from "./networkErrors";
 import { clearUserCache, readUserCache, writeUserCache } from "./offlineCache";
@@ -370,6 +373,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       console.warn("Sign out request failed:", error);
     }
+    // Android: drop the native Google session so the account picker returns
+    // next time. Fire-and-forget; it never blocks or fails the sign-out.
+    void signOutNativeGoogle();
     // Cached screens belong to this user only. The focus-session queue keeps
     // its own key and is deliberately left alone.
     clearUserCache(userId);

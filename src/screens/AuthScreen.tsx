@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { useAuth } from "@/lib/auth";
 import { useAuthGoogleEnabled } from "@/lib/authFlags";
+import { isNativeGoogleSignInAvailable } from "@/lib/googleAuth";
 import { handleLegalLink } from "@/lib/legalDocs";
 import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import {
@@ -128,6 +129,11 @@ export default function AuthScreen() {
     setGoogleError(null);
     setGoogleBusy(true);
     const result = await continueWithGoogle();
+    if (!result.error && isNative) {
+      // Native success unmounts this screen; a silent cancel must idle again.
+      setGoogleBusy(false);
+      return;
+    }
     if (result.error) {
       setGoogleError(
         isNetworkError(result.error)
@@ -652,7 +658,7 @@ export default function AuthScreen() {
                   </p>
                 </div>
 
-                {googleEnabled && !isNative && (
+                {googleEnabled && (!isNative || isNativeGoogleSignInAvailable()) && (
                   <div className="mb-6">
                     <button
                       type="button"
