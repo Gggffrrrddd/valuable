@@ -1,4 +1,4 @@
-export const MIN_FOCUS_MINUTES = 10;
+export const MIN_FOCUS_MINUTES = 5;
 export const MIN_BREAK_MINUTES = 5;
 
 export function clampFocusMinutes(value: number): number {
