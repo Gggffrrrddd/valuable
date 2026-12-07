@@ -82,18 +82,11 @@ function isStandaloneDisplay(): boolean {
   );
 }
 
-const SCREEN_STORAGE_KEY = "valuable-app-screen";
 const TAB_STORAGE_KEY = "valuable-app-tab";
+/** Legacy screen persistence (older builds) — only cleared, never restored. */
+const SCREEN_STORAGE_KEY = "valuable-app-screen";
 
 const VALID_TABS: Tab[] = ["home", "stats", "compete", "friends"];
-const VALID_SCREENS: Screen[] = [
-  "tab",
-  "timer",
-  "break",
-  "premium",
-  "table",
-  "settings",
-];
 
 function AppContent() {
   const { session, profile, loading, passwordRecovery, signOut } = useAuth();
@@ -103,9 +96,19 @@ function AppContent() {
     const saved = sessionStorage.getItem(TAB_STORAGE_KEY);
     return VALID_TABS.includes(saved as Tab) ? (saved as Tab) : "home";
   });
+  // The screen follows deliberate actions only: a reload can never revive a
+  // stale "timer"/"table" entry (an older build persisted the screen — its
+  // key is dropped, not restored).
   const [screen, setScreen] = useState<Screen>(() => {
-    const saved = sessionStorage.getItem(SCREEN_STORAGE_KEY);
-    return VALID_SCREENS.includes(saved as Screen) ? (saved as Screen) : "tab";
+    try {
+      const saved = sessionStorage.getItem(SCREEN_STORAGE_KEY);
+      if (saved === "timer" || saved === "table") {
+        sessionStorage.removeItem(SCREEN_STORAGE_KEY);
+      }
+    } catch {
+      /* storage unavailable — start on the tab */
+    }
+    return "tab";
   });
   const [breakMinutes, setBreakMinutes] = useState(MIN_BREAK_MINUTES);
   // True when the study table was opened mid-session: the wall-clock timer
@@ -190,10 +193,6 @@ function AppContent() {
   useEffect(() => {
     sessionStorage.setItem(TAB_STORAGE_KEY, tab);
   }, [tab]);
-
-  useEffect(() => {
-    sessionStorage.setItem(SCREEN_STORAGE_KEY, screen);
-  }, [screen]);
 
   // System back-button base: mark the home entry once per page load so
   // sections trap exactly one level above it (section → home → exit).
