@@ -2,6 +2,18 @@ import { MIN_BREAK_MINUTES } from "@/lib/timerLimits";
 
 export type AvatarCharacter = "boy" | "girl";
 
+export type AgeBand = "under13" | "teen" | "adult";
+
+export const MIN_AGE_YEARS = 13;
+
+/** Band for a year of birth, evaluated in the user's own timezone. */
+export function ageBandFor(birthYear: number, now = new Date()): AgeBand {
+  const age = now.getFullYear() - birthYear;
+  if (age < MIN_AGE_YEARS) return "under13";
+  if (age < 18) return "teen";
+  return "adult";
+}
+
 export interface Profile {
   id: string;
   display_name: string;
@@ -18,6 +30,10 @@ export interface Profile {
   character_chosen: boolean;
   /** True once the Compete guided tour has been completed or skipped. */
   compete_tour_seen: boolean;
+  /** Year of birth, asked once after the first sign-in (age gate). */
+  birth_year: number | null;
+  /** Coarse band derived from birth_year; 'under13' blocks the app. */
+  age_band: AgeBand;
   created_at: string;
 }
 

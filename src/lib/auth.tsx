@@ -16,6 +16,8 @@ import { EMAIL_SEND_FALLBACK, isEmailSendError } from "./authErrors";
 import { NETWORK_ERROR_MESSAGE, isNetworkError } from "./networkErrors";
 import { clearUserCache, readUserCache, writeUserCache } from "./offlineCache";
 import type { AvatarCharacter, Profile } from "../types";
+import { ageBandFor } from "../types";
+import type { AgeBand } from "../types";
 
 interface AuthContextValue {
   session: Session | null;
@@ -41,6 +43,8 @@ interface AuthContextValue {
   updateAvatarCharacter: (
     character: AvatarCharacter,
   ) => Promise<{ error: string | null }>;
+  /** Saves the age gate answer; returns the stored band (null on failure). */
+  saveBirthYear: (birthYear: number) => Promise<{ band: AgeBand; error: string | null }>;
 }
 
 interface AuthResult {
@@ -397,6 +401,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error: null };
   }
 
+  async function saveBirthYear(birthYear: number) {
+    if (!session) {
+      return { band: "adult" as AgeBand, error: "Not signed in" };
+    }
+    if (!Number.isInteger(birthYear)) {
+      return { band: "adult" as AgeBand, error: "Enter a valid year" };
+    }
+    const band = ageBandFor(birthYear);
+    const { error } = await supabase
+      .from("profiles")
+      .update({ birth_year: birthYear, age_band: band })
+      .eq("id", session.user.id);
+    if (error) return { band, error: deliveryErrorMsg(error) };
+    await loadProfile(session.user.id);
+    return { band, error: null };
+  }
+
   return (
     <AuthContext.Provider
       value={{
@@ -417,6 +438,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signOut,
         refreshProfile,
         updateAvatarCharacter,
+        saveBirthYear,
       }}
     >
       {children}

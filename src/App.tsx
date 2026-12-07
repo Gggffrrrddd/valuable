@@ -30,6 +30,7 @@ import {
 import { startPresenceHeartbeat } from "@/lib/presence";
 import { breadcrumb, installTelemetry } from "@/lib/telemetry";
 import AuthScreen from "@/screens/AuthScreen";
+import AgeGate from "@/screens/AgeGate";
 import FocusTimer, {
   readStoredSession,
   clearSessionStorage,
@@ -566,6 +567,12 @@ function AppContent() {
 
   if (passwordRecovery || !session || !profile) {
     return <AuthScreen />;
+  }
+
+  // Age gate: asked once, right after the first sign-in. Anyone under 13 stops
+  // here; no other screen (and no session) is reachable before an answer.
+  if (profile.age_band === "under13" || !profile.birth_year) {
+    return <AgeGate />;
   }
 
   async function handleSessionComplete(
