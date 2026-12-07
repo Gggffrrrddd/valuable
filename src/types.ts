@@ -29,6 +29,11 @@ export interface FocusSession {
   ended_at: string | null;
   duration_seconds: number;
   completed_fully: boolean;
+  /**
+   * IANA zone the session was recorded in, so its day is the user's day.
+   * Null/absent on rows saved before the `tz` column existed.
+   */
+  tz?: string | null;
   created_at: string;
 }
 

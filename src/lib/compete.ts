@@ -2,6 +2,8 @@ import { supabase } from "./supabase";
 import { isNetworkError } from "./networkErrors";
 import { readUserCache, writeUserCache } from "./offlineCache";
 import type { CompeteGoal } from "../types";
+import { dayKey } from "./localDay";
+import { withOptionalTz } from "./sessionTz";
 
 /**
  * Compete daily-tree data layer.
@@ -13,17 +15,21 @@ import type { CompeteGoal } from "../types";
  * heatmap keeps real history across sessions.
  */
 
-/** Date-math key (UTC-safe for parseDay/addDays). */
+/**
+ * UTC date string for date-only maths (parseDay/addDays/daysBetween). It never
+ * buckets a session instant — that always goes through dayKey(), which uses
+ * the session's own zone.
+ */
 export function dateKey(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** The user's local calendar key, used for "today" and session bucketing. */
+/**
+ * The device's calendar key. Same helper as Stats and reminders, so all
+ * three screens agree on which day an instant belongs to.
+ */
 export function localDateKey(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return dayKey(d);
 }
 
 export function todayKey(now: Date = new Date()): string {
@@ -119,14 +125,27 @@ export async function fetchMinutesByDate(
   const map = new Map<string, number>();
   // Fetch one extra UTC day so a local-midnight boundary is never missed.
   const queryFrom = `${addDays(since, -1)}T00:00:00.000Z`;
-  const { data, error } = await supabase
-    .from("focus_sessions")
-    .select("started_at, duration_seconds")
-    .eq("user_id", userId)
-    .gte("started_at", queryFrom);
+  // `tz` needs the migration; without it the same select runs once more and
+  // each row falls back to the device zone.
+  const { data, error } = await withOptionalTz((includeTz) =>
+    supabase
+      .from("focus_sessions")
+      .select(
+        includeTz
+          ? "started_at, duration_seconds, tz"
+          : "started_at, duration_seconds",
+      )
+      .eq("user_id", userId)
+      .gte("started_at", queryFrom),
+  );
   if (error) throw error;
-  for (const s of data || []) {
-    const key = localDateKey(new Date(s.started_at));
+  for (const s of (data || []) as unknown as {
+    started_at: string;
+    duration_seconds: number;
+    tz?: string | null;
+  }[]) {
+    // The session's own zone, so travelling cannot move a finished day.
+    const key = dayKey(s.started_at, s.tz);
     map.set(key, (map.get(key) || 0) + s.duration_seconds / 60);
   }
   return map;

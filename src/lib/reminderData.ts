@@ -1,80 +1,101 @@
 import { readUserCache } from "./offlineCache";
 import { readQueuedSessions } from "./sessionQueue";
 import { readLiveFocusMarker } from "./localSession";
+import {
+  addCalendarDays,
+  dayKey,
+  minutesOfDay,
+  todayDayKey,
+} from "./localDay";
+
+/** Used only for the live marker's "too old to matter" window. */
+const DAY_MS = 86_400_000;
 
 /**
- * LOCAL-calendar-day helpers for reminders only.
+ * LOCAL-calendar-day helpers for reminders.
  *
- * The Stats screen intentionally buckets by UTC day (stats.ts dateKey) and that
- * is not changed here. Reminders must fire on the user's wall clock, so this
- * module derives its own day keys from started_at in local time. Same data
+ * Reminders must fire on the user's wall clock, so they use the same shared
+ * day helper as Stats and Compete (lib/localDay): a session counts on the day
+ * of its own zone, and "today" is the device's calendar day. Same data
  * sources as readOfflineStats: the cached stats rows plus still-queued
  * sessions, and additionally the cross-tab live marker (a session that already
  * finished but whose app was killed before the save).
  */
 
-const DAY_MS = 86_400_000;
-
 interface CachedStatsSnapshot {
   rows?: unknown;
 }
 
-/** [id, started_at, seconds, completed, subject_tag] — stats.ts cache shape. */
-type CachedRow = [string, string, number, boolean, string | null];
+/**
+ * [id, started_at, seconds, completed, subject_tag, tz?] — stats.ts cache
+ * shape. The zone is optional: snapshots cached before it existed read fine
+ * and fall back to the device zone.
+ */
+type CachedRow = [string, string, number, boolean, string | null, string?];
 
-export function localDayKey(ms: number): string {
-  const d = new Date(ms);
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${d.getFullYear()}-${month}-${day}`;
+interface SessionStart {
+  ms: number;
+  tz?: string | null;
 }
 
-export function startOfLocalDay(ms: number): number {
-  const d = new Date(ms);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+export function localDayKey(ms: number, tz?: string | null): string {
+  return dayKey(ms, tz);
 }
 
-function cachedStartTimes(userId: string): number[] {
+function cachedSessionStarts(userId: string): SessionStart[] {
   const snapshot = readUserCache<CachedStatsSnapshot>(userId, "stats");
   if (!snapshot || !Array.isArray(snapshot.rows)) return [];
-  const out: number[] = [];
+  const out: SessionStart[] = [];
   for (const row of snapshot.rows as CachedRow[]) {
     if (!Array.isArray(row) || row.length < 2 || typeof row[1] !== "string") continue;
     const ms = Date.parse(row[1]);
-    if (Number.isFinite(ms) && ms > 0) out.push(ms);
+    if (!Number.isFinite(ms) || ms <= 0) continue;
+    out.push({ ms, tz: typeof row[5] === "string" ? row[5] : null });
   }
   return out;
 }
 
-function queuedStartTimes(userId: string): number[] {
-  const out: number[] = [];
+function queuedSessionStarts(userId: string): SessionStart[] {
+  const out: SessionStart[] = [];
   for (const entry of readQueuedSessions(userId)) {
     const ms = Date.parse(entry.startedAt);
-    if (Number.isFinite(ms) && ms > 0) out.push(ms);
+    if (Number.isFinite(ms) && ms > 0) out.push({ ms, tz: entry.tz ?? null });
   }
   return out;
 }
 
-function liveStartTime(now: number): number[] {
+function liveSessionStarts(now: number): SessionStart[] {
   const marker = readLiveFocusMarker();
   if (!marker) return [];
   const endMs = marker.startMs + marker.pausedTotalMs + marker.durationMs;
   // Only a session that already ended counts as completed study time.
   if (endMs > now) return [];
   if (endMs < now - DAY_MS) return [];
-  return [marker.startMs];
+  // The live marker has no zone: it was written on this device.
+  return [{ ms: marker.startMs, tz: null }];
 }
 
-/** Every known session start (local, ms), newest first, de-duplicated. */
-export function readSessionStartTimes(userId: string, now = Date.now()): number[] {
+/** Every known session start, with the zone it was recorded in, newest first. */
+function readSessionStarts(userId: string, now = Date.now()): SessionStart[] {
   if (!userId) return [];
   const all = [
-    ...cachedStartTimes(userId),
-    ...queuedStartTimes(userId),
-    ...liveStartTime(now),
-  ].filter((ms) => ms <= now + 60_000);
-  return Array.from(new Set(all)).sort((a, b) => b - a);
+    ...cachedSessionStarts(userId),
+    ...queuedSessionStarts(userId),
+    ...liveSessionStarts(now),
+  ].filter((entry) => entry.ms <= now + 60_000);
+  const seen = new Set<number>();
+  const unique: SessionStart[] = [];
+  for (const entry of all) {
+    if (seen.has(entry.ms)) continue;
+    seen.add(entry.ms);
+    unique.push(entry);
+  }
+  return unique.sort((a, b) => b.ms - a.ms);
+}
+
+/** Every known session start (ms), newest first, de-duplicated. */
+export function readSessionStartTimes(userId: string, now = Date.now()): number[] {
+  return readSessionStarts(userId, now).map((entry) => entry.ms);
 }
 
 export function hasSessionOnLocalDay(
@@ -82,8 +103,10 @@ export function hasSessionOnLocalDay(
   dayMs: number,
   now = Date.now(),
 ): boolean {
-  const key = localDayKey(dayMs);
-  return readSessionStartTimes(userId, now).some((ms) => localDayKey(ms) === key);
+  const key = dayKey(dayMs);
+  return readSessionStarts(userId, now).some(
+    (entry) => dayKey(entry.ms, entry.tz) === key,
+  );
 }
 
 /** Whether the user has already completed a session today (local day). */
@@ -93,14 +116,17 @@ export function completedTodayLocal(userId: string, now = Date.now()): boolean {
 
 /** Number of consecutive local days with a session, counted up to yesterday. */
 export function streakAsOfYesterdayLocal(userId: string, now = Date.now()): number {
-  const days = new Set(readSessionStartTimes(userId, now).map(localDayKey));
-  let cursor = startOfLocalDay(now) - DAY_MS;
+  const days = new Set(
+    readSessionStarts(userId, now).map((entry) => dayKey(entry.ms, entry.tz)),
+  );
+  // Calendar stepping (never "minus 24h"), so a DST change cannot skip a day.
+  let cursor = addCalendarDays(todayDayKey(undefined, now), -1);
   let streak = 0;
   // 400 is a safe ceiling: one year of consecutive days.
   for (let i = 0; i < 400; i += 1) {
-    if (!days.has(localDayKey(cursor))) break;
+    if (!days.has(cursor)) break;
     streak += 1;
-    cursor -= DAY_MS;
+    cursor = addCalendarDays(cursor, -1);
   }
   return streak;
 }
@@ -125,13 +151,10 @@ function formatMinutes(totalMinutes: number): string {
  * has not picked a time themselves.
  */
 export function defaultReminderTime(userId: string, now = Date.now()): string {
-  const times = readSessionStartTimes(userId, now).slice(0, 14);
-  if (times.length === 0) return FALLBACK_REMINDER_TIME;
-  const minutes = times
-    .map((ms) => {
-      const d = new Date(ms);
-      return d.getHours() * 60 + d.getMinutes();
-    })
+  const starts = readSessionStarts(userId, now).slice(0, 14);
+  if (starts.length === 0) return FALLBACK_REMINDER_TIME;
+  const minutes = starts
+    .map((entry) => minutesOfDay(entry.ms, entry.tz))
     .sort((a, b) => a - b);
   const middle = Math.floor(minutes.length / 2);
   const median =

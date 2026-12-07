@@ -1,4 +1,6 @@
 import { supabase, supabaseConfigured } from "@/lib/supabase";
+import { deviceTimeZone } from "@/lib/localDay";
+import { normalizeTz, withOptionalTz } from "@/lib/sessionTz";
 
 /**
  * Offline-safe queue for completed focus sessions.
@@ -40,6 +42,8 @@ export interface QueuedSession {
   /** True when Supabase rejected the write for good (constraint / RLS). */
   failed: boolean;
   lastError: string | null;
+  /** IANA zone the session ended in, for local-day bucketing. */
+  tz?: string | null;
 }
 
 export interface SessionQueueInput {
@@ -55,6 +59,11 @@ export interface SessionQueueInput {
    */
   startedAt?: string;
   endedAt?: string;
+  /**
+   * IANA zone the session was completed in. Defaults to the device zone at
+   * save time, which is also what a late recovery must use.
+   */
+  tz?: string | null;
 }
 
 export interface FlushResult {
@@ -177,6 +186,7 @@ export function enqueueSession(input: SessionQueueInput): QueuedSession {
     nextAttemptAt: 0,
     failed: false,
     lastError: null,
+    tz: normalizeTz(input.tz ?? deviceTimeZone()),
   };
   const entries = readQueue();
   entries.push(entry);
@@ -236,17 +246,23 @@ async function runFlush(userId: string): Promise<FlushResult> {
   for (const entry of due) {
     let error: QueueError | null = null;
     try {
-      const { error: writeError } = await supabase.from("focus_sessions").upsert(
-        {
-          id: entry.id,
-          user_id: entry.userId,
-          subject_tag: entry.subjectTag,
-          started_at: entry.startedAt,
-          ended_at: entry.endedAt,
-          duration_seconds: entry.durationSeconds,
-          completed_fully: entry.completedFully,
-        },
-        { onConflict: "id", ignoreDuplicates: true },
+      // The timezone column is optional: if the migration has not been run,
+      // the same upsert is retried once without it so the session still
+      // reaches the server (de-dup by client uuid is unchanged).
+      const { error: writeError } = await withOptionalTz((includeTz) =>
+        supabase.from("focus_sessions").upsert(
+          {
+            id: entry.id,
+            user_id: entry.userId,
+            subject_tag: entry.subjectTag,
+            started_at: entry.startedAt,
+            ended_at: entry.endedAt,
+            duration_seconds: entry.durationSeconds,
+            completed_fully: entry.completedFully,
+            ...(includeTz && entry.tz ? { tz: entry.tz } : {}),
+          },
+          { onConflict: "id", ignoreDuplicates: true },
+        ),
       );
       if (writeError) error = writeError;
     } catch (thrown) {

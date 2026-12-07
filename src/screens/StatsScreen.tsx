@@ -7,7 +7,7 @@ import {
   fetchActiveGoal,
   buildDayRecords,
   fetchMinutesByDate,
-  dateKey as competeDateKey,
+  todayKey,
 } from "@/lib/compete";
 import type { CompeteGoal } from "@/types";
 import { generateShareImage } from "@/lib/shareImage";
@@ -384,7 +384,7 @@ export default function StatsScreen({
         setHasGoal(true);
         const start = goal.start_date || goal.created_at.slice(0, 10);
         const minutes = await fetchMinutesByDate(session.user.id, start);
-        const today = competeDateKey(new Date());
+        const today = todayKey();
         const records = buildDayRecords(goal, minutes, today);
         const target = Number(goal.daily_target_hours) * 60;
         const last = records[records.length - 1];

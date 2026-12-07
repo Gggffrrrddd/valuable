@@ -1,6 +1,15 @@
 import { supabase } from "./supabase";
 import { readUserCache, writeUserCache } from "./offlineCache";
 import { readQueuedSessions } from "./sessionQueue";
+import {
+  addCalendarDays,
+  calendarDaysBetween,
+  dayKey,
+  hourOfDay,
+  startOfDayISO,
+  todayDayKey,
+} from "./localDay";
+import { withOptionalTz } from "./sessionTz";
 import type { FocusSession } from "../types";
 
 export interface Stats {
@@ -46,11 +55,22 @@ export interface Stats {
  */
 export type StatsSession = Pick<
   FocusSession,
-  "id" | "started_at" | "duration_seconds" | "completed_fully" | "subject_tag"
+  "id" | "started_at" | "duration_seconds" | "completed_fully" | "subject_tag" | "tz"
 >;
 
-/** Compact cached row: [id, started_at, seconds, completed, subject_tag]. */
-type CachedStatsRow = [string, string, number, boolean, string | null];
+/**
+ * Compact cached row: [id, started_at, seconds, completed, subject_tag, tz?].
+ * The zone is an optional trailing element, so snapshots cached before it
+ * existed still read (undefined -> device zone) instead of being thrown away.
+ */
+type CachedStatsRow = [
+  string,
+  string,
+  number,
+  boolean,
+  string | null,
+  string?,
+];
 
 interface CachedStatsSnapshot {
   rows: CachedStatsRow[];
@@ -69,13 +89,18 @@ function cacheStatsSnapshot(
   hasCompletedGoal: boolean,
 ): void {
   if (!userId) return;
-  const rows: CachedStatsRow[] = sessions.map((s) => [
-    String(s.id),
-    String(s.started_at),
-    Number(s.duration_seconds) || 0,
-    Boolean(s.completed_fully),
-    s.subject_tag ?? null,
-  ]);
+  const rows: CachedStatsRow[] = sessions.map((s) => {
+    const row: CachedStatsRow = [
+      String(s.id),
+      String(s.started_at),
+      Number(s.duration_seconds) || 0,
+      Boolean(s.completed_fully),
+      s.subject_tag ?? null,
+    ];
+    // Only when known: an older/none zone keeps the five-element shape.
+    if (s.tz) row.push(s.tz);
+    return row;
+  });
   const snapshot: CachedStatsSnapshot = {
     rows,
     archived: Array.from(archivedSubjectNames),
@@ -113,6 +138,8 @@ export function readOfflineStats(userId: string): Stats | null {
       duration_seconds: typeof row[2] === "number" ? row[2] : 0,
       completed_fully: Boolean(row[3]),
       subject_tag: typeof row[4] === "string" ? row[4] : null,
+      // Old caches have no sixth element: fall back to the device zone.
+      tz: typeof row[5] === "string" && row[5] ? row[5] : null,
     });
   }
 
@@ -128,6 +155,7 @@ export function readOfflineStats(userId: string): Stats | null {
       duration_seconds: queued.durationSeconds,
       completed_fully: queued.completedFully,
       subject_tag: queued.subjectTag,
+      tz: queued.tz ?? null,
     });
   }
 
@@ -139,18 +167,22 @@ export function readOfflineStats(userId: string): Stats | null {
   );
 }
 
-function dateKey(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
+/** Columns the Stats maths reads; `tz` is optional and retried without. */
+const SESSION_COLUMNS =
+  "id, started_at, duration_seconds, completed_fully, subject_tag";
 
 export async function fetchStats(userId: string): Promise<Stats> {
   // Fetch ALL sessions for this user to compute accurate all-time stats, streaks, etc.
   // In a massive production app, we'd paginate or use RPC, but this is fine for now.
-  const { data, error } = await supabase
-    .from("focus_sessions")
-    .select("id, started_at, duration_seconds, completed_fully, subject_tag")
-    .eq("user_id", userId)
-    .order("started_at", { ascending: false });
+  // The timezone column is optional: if the migration has not been run, the
+  // same select runs once more without it instead of breaking the screen.
+  const { data, error } = await withOptionalTz((includeTz) =>
+    supabase
+      .from("focus_sessions")
+      .select(includeTz ? SESSION_COLUMNS + ", tz" : SESSION_COLUMNS)
+      .eq("user_id", userId)
+      .order("started_at", { ascending: false }),
+  );
 
   if (error) throw error;
 
@@ -185,7 +217,7 @@ export async function fetchStats(userId: string): Promise<Stats> {
     /* completion migration missing — badge simply stays locked */
   }
 
-  const sessions = (data || []) as StatsSession[];
+  const sessions = (data || []) as unknown as StatsSession[];
 
   cacheStatsSnapshot(userId, sessions, archivedSubjectNames, hasCompletedGoal);
   return computeStats(sessions, archivedSubjectNames, hasCompletedGoal);
@@ -201,7 +233,8 @@ export function computeStats(
   hasCompletedGoal: boolean,
 ): Stats {
   const now = new Date();
-  const todayStr = dateKey(now);
+  // "Today" and the streak walk follow the device's calendar day.
+  const today = todayDayKey();
 
   let todayMinutes = 0;
   let totalMinutes = 0;
@@ -243,14 +276,16 @@ export function computeStats(
   for (const s of sessions) {
     const mins = s.duration_seconds / 60;
     const sessionDate = new Date(s.started_at);
-    const key = dateKey(sessionDate);
+    // The session's own zone when it has one (so a trip cannot move it),
+    // otherwise the device zone.
+    const key = dayKey(sessionDate, s.tz);
 
     totalMinutes += mins;
     if (s.completed_fully) sessionsCompleted++;
 
     dayMap.set(key, (dayMap.get(key) || 0) + mins);
 
-    if (key === todayStr) todayMinutes += mins;
+    if (key === today) todayMinutes += mins;
 
     // Time categorizations
     if (sessionDate >= startOfWeek) {
@@ -269,18 +304,18 @@ export function computeStats(
     const subj = s.subject_tag || "Untagged";
     subjectMap.set(subj, (subjectMap.get(subj) || 0) + mins);
 
-    // Time of day
-    const hour = sessionDate.getHours();
+    // Time of day, in the session's own zone.
+    const hour = hourOfDay(s.started_at, s.tz);
     if (hour >= 6 && hour < 12) morning += mins;
     else if (hour >= 12 && hour < 17) afternoon += mins;
     else if (hour >= 17 && hour < 22) evening += mins;
     else night += mins;
   }
 
-  const last30Days = buildDayArray(30, dayMap);
-  const last90Days = buildDayArray(90, dayMap);
+  const last30Days = buildDayArray(30, dayMap, today);
+  const last90Days = buildDayArray(90, dayMap, today);
 
-  const { currentStreak, longestStreak } = computeStreaks(dayMap);
+  const { currentStreak, longestStreak } = computeStreaks(dayMap, today);
 
   // Subject formatting. Archived names leave the active chart but keep their
   // sessions in totals, streaks, tracker and milestones.
@@ -415,19 +450,25 @@ export function computeStats(
 }
 
 
-function buildDayArray(days: number, dayMap: Map<string, number>) {
+function buildDayArray(
+  days: number,
+  dayMap: Map<string, number>,
+  today: string,
+) {
   const arr: { date: string; minutes: number }[] = [];
-  const today = new Date();
+  // Calendar stepping, never "now minus N * 24h": a DST boundary must not
+  // shift a bar by a day.
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - i);
-    const key = dateKey(d);
+    const key = addCalendarDays(today, -i);
     arr.push({ date: key, minutes: Math.round(dayMap.get(key) || 0) });
   }
   return arr;
 }
 
-function computeStreaks(dayMap: Map<string, number>): {
+function computeStreaks(
+  dayMap: Map<string, number>,
+  today: string,
+): {
   currentStreak: number;
   longestStreak: number;
 } {
@@ -437,17 +478,14 @@ function computeStreaks(dayMap: Map<string, number>): {
   }
 
   let currentStreak = 0;
-  const today = new Date();
-  const cursor = new Date(today);
+  // Today empty: the streak can still be alive from yesterday. Spelled out
+  // instead of the old `(x || 0 > 0)` precedence trap, same behaviour.
+  const minutesToday = dayMap.get(today) ?? 0;
+  let cursor = minutesToday > 0 ? today : addCalendarDays(today, -1);
 
-  // If today has 0, check if yesterday had >0. If not, streak is 0.
-  if (!(dayMap.get(dateKey(cursor)) || 0 > 0)) {
-    cursor.setDate(cursor.getDate() - 1);
-  }
-
-  while ((dayMap.get(dateKey(cursor)) || 0) > 0) {
+  while ((dayMap.get(cursor) ?? 0) > 0) {
     currentStreak++;
-    cursor.setDate(cursor.getDate() - 1);
+    cursor = addCalendarDays(cursor, -1);
   }
 
   let longestStreak = 0;
@@ -456,11 +494,9 @@ function computeStreaks(dayMap: Map<string, number>): {
   let prev: string | null = null;
   for (const day of sortedDays) {
     if (prev) {
-      const prevDate = new Date(prev + "T00:00:00Z");
-      const thisDate = new Date(day + "T00:00:00Z");
-      const diff = Math.round(
-        (thisDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24),
-      );
+      // Whole calendar days between two YYYY-MM-DD keys: no instant maths,
+      // so DST can never turn a one-day gap into 0.96 days.
+      const diff = calendarDaysBetween(prev, day);
       if (diff === 1) run++;
       else run = 1;
     } else {
@@ -491,25 +527,36 @@ export async function fetchFriendStat(friendId: string): Promise<FriendStat> {
 
   if (!profile) throw new Error("Friend profile not found");
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const { data: sessions } = await supabase
-    .from("focus_sessions")
-    .select("started_at, duration_seconds")
-    .eq("user_id", friendId)
-    .gte("started_at", today.toISOString());
+  const today = todayDayKey();
+  // Window from a couple of days back so local time and zones ahead of UTC
+  // are fully included; each row is bucketed by its own day key below.
+  const { data: sessions } = await withOptionalTz((includeTz) =>
+    supabase
+      .from("focus_sessions")
+      .select(
+        includeTz
+          ? "started_at, duration_seconds, tz"
+          : "started_at, duration_seconds",
+      )
+      .eq("user_id", friendId)
+      .gte("started_at", startOfDayISO(addCalendarDays(today, -2))),
+  );
 
-  const sList = sessions || [];
+  const sList = (sessions || []) as unknown as {
+    started_at: string;
+    duration_seconds: number;
+    tz?: string | null;
+  }[];
   const todayMinutes = sList
-    .filter((s) => dateKey(new Date(s.started_at)) === dateKey(new Date()))
+    .filter((s) => dayKey(s.started_at, s.tz) === today)
     .reduce((a, s) => a + s.duration_seconds / 60, 0);
 
   const dayMap = new Map<string, number>();
   for (const s of sList) {
-    const key = dateKey(new Date(s.started_at));
+    const key = dayKey(s.started_at, s.tz);
     dayMap.set(key, (dayMap.get(key) || 0) + s.duration_seconds / 60);
   }
-  const { currentStreak } = computeStreaks(dayMap);
+  const { currentStreak } = computeStreaks(dayMap, today);
 
   return {
     profile: profile as {
