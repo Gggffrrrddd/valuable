@@ -27,7 +27,6 @@ import GardenVisual from "@/components/focus-visuals/GardenVisual";
 import FlipClock from "@/components/FlipClock";
 import LeafPicker from "@/components/LeafPicker";
 import StudyMusicPlayer from "@/components/StudyMusicPlayer";
-import PaintingFinale from "@/components/focus-visuals/PaintingFinale";
 import PremiumLock from "@/components/premium/PremiumLock";
 import { useAuth } from "@/lib/auth";
 import { setImmersiveStage } from "@/lib/systemBars";
@@ -505,32 +504,6 @@ export default function FocusTimer({
 
   const completionStartedRef = useRef(false);
 
-  /**
-   * Particle Painting finishes on the artwork itself: the last phase shows the
-   * painting full screen with a single close button, and the break starts when
-   * it is closed (or after five seconds). It therefore owns the navigation
-   * away from the session, like the butterfly finale.
-   */
-  const bladeFinaleActive =
-    visualTheme === "blade" && !minimalMode && !visualFallback;
-  const bladeFinaleRef = useRef(false);
-  bladeFinaleRef.current = bladeFinaleActive;
-
-  /** Leave for the break screen as soon as the nav callback exists. */
-  const goToBreak = useCallback(() => {
-    let tries = 0;
-    const attempt = () => {
-      const go = navigateToNextScreenRef.current;
-      if (go) {
-        go();
-        return;
-      }
-      tries += 1;
-      if (tries <= 10) window.setTimeout(attempt, 100);
-    };
-    attempt();
-  }, []);
-
   const completeSession = useCallback(async () => {
     // Two triggers can race (the 1 s interval and the boot effect): one save.
     if (completionStartedRef.current) return;
@@ -569,10 +542,7 @@ export default function FocusTimer({
       // Butterfly finale owns navigation; navFn runs when it finishes.
       return;
     }
-    if (bladeFinaleRef.current) {
-      // Particle Painting finale (finished artwork) owns it the same way.
-      return;
-    }
+
     completionRef.current = setTimeout(() => {
       navigateToNextScreenRef.current?.();
     }, 1300);
@@ -1208,9 +1178,6 @@ export default function FocusTimer({
           </div>
         )}
 
-        {phase === "completing" && bladeFinaleActive && (
-          <PaintingFinale onDone={goToBreak} />
-        )}
       </div>
       </VisualErrorBoundary>
     );
