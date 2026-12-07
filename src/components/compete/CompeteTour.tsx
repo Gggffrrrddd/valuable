@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, Check, X } from 'lucide-react';
 
-interface TourStep {
-  id: 'tree' | 'dreams' | 'add' | 'tracker';
+export interface TourStep {
+  id: string;
   title: string;
   body: string;
   /** First match is the target; all matches are unioned for a highlight box. */
@@ -99,11 +99,21 @@ function targetFor(step: TourStep): Box | null {
 }
 
 /**
- * One-time coach-mark tour for the Compete screen. Rendered in a body portal
- * so it sits above the mobile header/nav, with a cut-out spotlight on the
- * step's real element and a compact dark-glass card. Outside taps are inert.
+ * One-time coach-mark tour. Built for the Compete screen and reusable: pass
+ * `steps` (default: the Compete ones) for another screen's tour. Rendered in
+ * a body portal so it sits above the mobile header/nav, with a cut-out
+ * spotlight on the step's real element and a compact dark-glass card.
+ * Outside taps are inert.
  */
-export default function CompeteTour({ onClose }: { onClose: () => void }) {
+export default function CompeteTour({
+  onClose,
+  steps = STEPS,
+  label = "Compete guided tour",
+}: {
+  onClose: () => void;
+  steps?: TourStep[];
+  label?: string;
+}) {
   const [step, setStep] = useState(0);
   const [box, setBox] = useState<Box | null>(null);
   const [viewport, setViewport] = useState(() => ({
@@ -111,8 +121,8 @@ export default function CompeteTour({ onClose }: { onClose: () => void }) {
     h: typeof window !== 'undefined' ? window.innerHeight : 768,
   }));
   const nextRef = useRef<HTMLButtonElement>(null);
-  const current = STEPS[step];
-  const last = step === STEPS.length - 1;
+  const current = steps[step];
+  const last = step === steps.length - 1;
   const addButtonPresent =
     typeof document !== 'undefined' && document.querySelector('[data-tour="add-dream"]') !== null;
   const body =
@@ -125,7 +135,7 @@ export default function CompeteTour({ onClose }: { onClose: () => void }) {
     if (!target) {
       // Missing element: skip the step instead of showing a broken spotlight.
       if (last) onClose();
-      else setStep((value) => Math.min(STEPS.length - 1, value + 1));
+      else setStep((value) => Math.min(steps.length - 1, value + 1));
       return;
     }
     const rect = target.getBoundingClientRect();
@@ -151,7 +161,7 @@ export default function CompeteTour({ onClose }: { onClose: () => void }) {
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
-  }, [current, last, onClose]);
+  }, [current, last, onClose, steps.length]);
 
   useEffect(() => {
     nextRef.current?.focus();
@@ -197,7 +207,7 @@ export default function CompeteTour({ onClose }: { onClose: () => void }) {
       className="fixed inset-0 z-[100] overflow-hidden"
       role="dialog"
       aria-modal="true"
-      aria-label="Compete guided tour"
+      aria-label={label}
       onClick={(e) => e.stopPropagation()}
     >
       {spot ? (
@@ -225,7 +235,7 @@ export default function CompeteTour({ onClose }: { onClose: () => void }) {
       >
         <div className="flex items-center justify-between gap-3">
           <div className="text-[10px] font-bold uppercase tracking-[.2em] text-[#f6e3ba]/80">
-            Step {step + 1} of {STEPS.length}
+            Step {step + 1} of {steps.length}
           </div>
           <button
             type="button"
@@ -257,7 +267,7 @@ export default function CompeteTour({ onClose }: { onClose: () => void }) {
             type="button"
             onClick={() => {
               if (last) onClose();
-              else setStep((s) => Math.min(STEPS.length - 1, s + 1));
+              else setStep((s) => Math.min(steps.length - 1, s + 1));
             }}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#f6e3ba] px-4 py-2 text-[11px] font-extrabold text-[#11130f] transition hover:bg-[#fff1cf] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f6e3ba]"
           >

@@ -29,6 +29,11 @@ import {
   OTHER_CIRCLE_FULL_MESSAGE,
   TABLE_SEATS,
 } from "@/lib/friends";
+import CompeteTour from "@/components/compete/CompeteTour";
+import {
+  FRIENDS_TOUR_LABEL,
+  FRIENDS_TOUR_STEPS,
+} from "@/components/friends/FriendsTour";
 import {
   fetchTableSeats,
   fallbackSeatIds,
@@ -71,6 +76,10 @@ function mapFriendError(error: unknown): string {
   return message || "Could not update friend request";
 }
 
+/** Same one-time-tour idea as the Compete screen: localStorage only, so it
+ *  works without a new profile column, and it is never shown twice. */
+const TOUR_SEEN_KEY = "valuable.circle-tour-seen.v1";
+
 export default function FriendsScreen({
   onOpenStudyTable,
 }: FriendsScreenProps) {
@@ -95,6 +104,10 @@ export default function FriendsScreen({
   const [savingCharacter, setSavingCharacter] = useState(false);
   const [characterError, setCharacterError] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
+
+  // One-time Circle tour (same idea and flag style as the Compete screen).
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourAutoRef = useRef(false);
 
   // ── study-table seating (which friends sit with you) ──
   const [seatIds, setSeatIds] = useState<string[] | null>(null);
@@ -177,6 +190,30 @@ export default function FriendsScreen({
     },
     [session],
   );
+
+  // Auto-open the tour once, on the first visit to this screen. Only shown
+  // when the screen has something to point at (the friends area loaded).
+  useEffect(() => {
+    if (tourAutoRef.current || !profile) return;
+    tourAutoRef.current = true;
+    let seen = false;
+    try {
+      seen = window.localStorage.getItem(TOUR_SEEN_KEY) === "1";
+    } catch {
+      /* storage unavailable: just skip the tour */
+      return;
+    }
+    if (!seen) setTourOpen(true);
+  }, [profile]);
+
+  const dismissTour = useCallback(() => {
+    setTourOpen(false);
+    try {
+      window.localStorage.setItem(TOUR_SEEN_KEY, "1");
+    } catch {
+      /* non-fatal */
+    }
+  }, []);
 
   // The stored study-table pick (null = never chosen → fallback order).
   useEffect(() => {
@@ -665,7 +702,10 @@ export default function FriendsScreen({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="surface mb-2 p-5 sm:p-6 lg:mb-8">
+        <div
+          data-tour="friend-code"
+          className="surface mb-2 p-5 sm:p-6 lg:mb-8"
+        >
           <div className="text-xs text-slate-400 mb-2">Your friend code</div>
           <div className="flex items-center gap-3">
             <div className="font-display flex-1 text-3xl font-extrabold tracking-[0.28em] text-emerald-400">
@@ -689,7 +729,7 @@ export default function FriendsScreen({
         </div>
 
         <PremiumLock feature="unlimited_friends" className="mb-8">
-          <div className="surface-soft p-4 sm:p-6">
+          <div data-tour="add-friend" className="surface-soft p-4 sm:p-6">
             <label className="block text-sm font-medium text-slate-300 mb-2">
               Add a friend by code
             </label>
@@ -830,6 +870,7 @@ export default function FriendsScreen({
           {/* Who sits at your study table — the cards below stay untouched. */}
           <button
             type="button"
+            data-tour="study-table-pick"
             onClick={openSeatSheet}
             disabled={friends.length === 0}
             className="flex items-center gap-1 rounded-lg border border-white/[.09] bg-white/[.03] px-2.5 py-1 text-xs font-bold text-stone-200 transition hover:border-white/20 hover:bg-white/[.06] disabled:opacity-50"
@@ -855,7 +896,10 @@ export default function FriendsScreen({
           Loading friends…
         </div>
       ) : friends.length === 0 ? (
-        <div className="surface-soft relative flex min-h-52 flex-col items-center justify-center overflow-hidden px-6 py-10 text-center">
+        <div
+          data-tour="friend-cards"
+          className="surface-soft relative flex min-h-52 flex-col items-center justify-center overflow-hidden px-6 py-10 text-center"
+        >
           <div className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-[#f6e3ba]/35 to-transparent" />
           <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#f6e3ba]/20 bg-[#f6e3ba]/[.06] shadow-[0_0_40px_rgba(246,227,186,.08)]">
             <Users className="h-5 w-5 text-[#f6e3ba]" />
@@ -869,7 +913,7 @@ export default function FriendsScreen({
           </div>
         </div>
       ) : (
-        <div className="space-y-2">
+        <div data-tour="friend-cards" className="space-y-2">
           {friends.map((f) => {
             const isTopStreak = f.profile.id === topStreakId;
             const isTopToday = f.profile.id === topTodayId;
@@ -1046,6 +1090,15 @@ export default function FriendsScreen({
             </div>
           </div>
         </div>
+      )}
+
+      {/* One-time Circle tour: same coach-mark component as Compete. */}
+      {tourOpen && !seatSheetOpen && !removeTarget && (
+        <CompeteTour
+          onClose={dismissTour}
+          steps={FRIENDS_TOUR_STEPS}
+          label={FRIENDS_TOUR_LABEL}
+        />
       )}
 
       {removeTarget && (
