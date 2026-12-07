@@ -136,6 +136,13 @@ function Donut({
   );
 }
 
+/**
+ * Smooth curve through the points that is monotone on every segment, so it
+ * can never overshoot below the 0 baseline (or above a peak) between points.
+ * Fritsch–Carlson tangents: data values are untouched, only the curvature
+ * between them changes. The old uniform Catmull–Rom control points let the
+ * curve dip under 0 right before a zero day, which is what it fixes.
+ */
 function smoothPath(pts: { x: number; y: number }[]): string {
   if (pts.length === 0) return "";
   if (pts.length < 3)
@@ -144,22 +151,92 @@ function smoothPath(pts: { x: number; y: number }[]): string {
         (p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`,
       )
       .join(" ");
+  const n = pts.length;
+  const dx: number[] = [];
+  const slope: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const h = pts[i + 1].x - pts[i].x;
+    dx.push(h);
+    slope.push(h === 0 ? 0 : (pts[i + 1].y - pts[i].y) / h);
+  }
+  // Start/end tangents: chord slopes (keeps the existing flatter look).
+  const m: number[] = new Array(n);
+  m[0] = slope[0];
+  m[n - 1] = slope[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    const s0 = slope[i - 1];
+    const s1 = slope[i];
+    if (s0 * s1 <= 0) {
+      m[i] = 0; // local peak/valley (incl. a zero day): flat there
+    } else {
+      const h0 = dx[i - 1];
+      const h1 = dx[i];
+      const w1 = 2 * h1 + h0;
+      const w2 = h1 + 2 * h0;
+      m[i] = (w1 + w2) / (w1 / s0 + w2 / s1);
+    }
+  }
+  // Fritsch–Carlson limiter: no tangent may exceed 3x the segment slope,
+  // which is exactly what guarantees the cubic stays monotone.
+  for (let i = 0; i < n - 1; i++) {
+    const s = slope[i];
+    if (s === 0) {
+      m[i] = 0;
+      m[i + 1] = 0;
+      continue;
+    }
+    const a = m[i] / s;
+    const b = m[i + 1] / s;
+    const hyp = Math.hypot(a, b);
+    if (hyp > 3) {
+      m[i] = (3 * a * s) / hyp;
+      m[i + 1] = (3 * b * s) / hyp;
+    }
+  }
   let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const c1x = p1.x + (p2.x - p0.x) / 6;
-    const c1y = p1.y + (p2.y - p0.y) / 6;
-    const c2x = p2.x - (p3.x - p1.x) / 6;
-    const c2y = p2.y - (p3.y - p1.y) / 6;
-    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    // Monotone tangents: the control points stay between the two data
+    // points, so the segment can not swing below the lower one.
+    const c1y = pts[i].y + m[i] * h;
+    const c2y = pts[i + 1].y - m[i + 1] * h;
+    d += ` C ${(pts[i].x + h).toFixed(1)} ${c1y.toFixed(1)}, ${(pts[i + 1].x - h).toFixed(1)} ${c2y.toFixed(1)}, ${pts[i + 1].x.toFixed(1)} ${pts[i + 1].y.toFixed(1)}`;
   }
   return d;
 }
 
-function TrendChart({ data }: { data: { date: string; minutes: number }[] }) {
+type TrendMode = "line" | "bar";
+
+/** Remembered trend view; anything unexpected falls back to the line. */
+const TREND_MODE_KEY = "valuable-stats-trend-mode";
+
+function readTrendMode(): TrendMode {
+  try {
+    const raw = localStorage.getItem(TREND_MODE_KEY);
+    return raw === "bar" || raw === "line" ? raw : "line";
+  } catch {
+    return "line";
+  }
+}
+
+function writeTrendMode(mode: TrendMode): void {
+  try {
+    localStorage.setItem(TREND_MODE_KEY, mode);
+  } catch {
+    /* storage full/blocked: the next launch just starts on the line */
+  }
+}
+
+/** Height of a zero-minute day's bar: a hairline baseline, not a spike. */
+const ZERO_BAR_PX = 1.5;
+
+function TrendChart({
+  data,
+  mode,
+}: {
+  data: { date: string; minutes: number }[];
+  mode: TrendMode;
+}) {
   const [hover, setHover] = useState<number | null>(null);
   const W = 600;
   const H = 190;
@@ -179,6 +256,15 @@ function TrendChart({ data }: { data: { date: string; minutes: number }[] }) {
     pts.length > 0
       ? `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${H - PAD} L ${pts[0].x.toFixed(1)} ${H - PAD} Z`
       : "";
+  // Bars share the line's scale (same data, same max): a small gap so the
+  // 90 bars of the longest range stay separated, and a minimum width so a
+  // busy range never renders invisible slivers.
+  const slot = (W - PAD * 2) / Math.max(data.length, 1);
+  const gap = Math.min(2.5, slot * 0.28);
+  const barW = Math.max(Math.min(slot - gap, 22), 1);
+  const baseY = H - PAD;
+  const barH = (minutes: number) =>
+    minutes <= 0 ? ZERO_BAR_PX : Math.max((minutes / max) * (H - PAD * 2), ZERO_BAR_PX);
 
   const pickIndex = (clientX: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect();
@@ -221,17 +307,41 @@ function TrendChart({ data }: { data: { date: string; minutes: number }[] }) {
               strokeDasharray="3 4"
             />
           ))}
-          {area && <path d={area} fill="rgba(96,165,250,.12)" stroke="none" />}
-          {line && (
-            <path
-              d={line}
-              fill="none"
-              stroke="#60a5fa"
-              strokeWidth={2.5}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              vectorEffect="non-scaling-stroke"
-            />
+          {mode === "line" ? (
+            <>
+              {area && (
+                <path d={area} fill="rgba(96,165,250,.12)" stroke="none" />
+              )}
+              {line && (
+                <path
+                  d={line}
+                  fill="none"
+                  stroke="#60a5fa"
+                  strokeWidth={2.5}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+            </>
+          ) : (
+            <g>
+              {data.map((d, i) => {
+                const h = barH(d.minutes);
+                return (
+                  <rect
+                    key={d.date}
+                    x={pts[i].x - barW / 2}
+                    y={baseY - h}
+                    width={barW}
+                    height={h}
+                    rx={Math.min(barW / 2, 2)}
+                    fill={hover === i ? "#93c5fd" : "#60a5fa"}
+                    className="transition-[fill] duration-150"
+                  />
+                );
+              })}
+            </g>
           )}
           {hovered && (
             <g>
@@ -244,14 +354,16 @@ function TrendChart({ data }: { data: { date: string; minutes: number }[] }) {
                 strokeWidth={1}
                 vectorEffect="non-scaling-stroke"
               />
-              <circle
-                cx={hovered.x}
-                cy={hovered.y}
-                r={5}
-                fill="#60a5fa"
-                stroke="#0f172a"
-                strokeWidth={2}
-              />
+              {mode === "line" && (
+                <circle
+                  cx={hovered.x}
+                  cy={hovered.y}
+                  r={5}
+                  fill="#60a5fa"
+                  stroke="#0f172a"
+                  strokeWidth={2}
+                />
+              )}
             </g>
           )}
         </svg>
@@ -309,6 +421,10 @@ export default function StatsScreen({
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
   const [range, setRange] = useState<30 | 90>(30);
+  // Line by default; the last pick is remembered across launches.
+  const [trendMode, setTrendMode] = useState<TrendMode>(() =>
+    readTrendMode(),
+  );
   const [sharing, setSharing] = useState<string | null>(null);
   const [showArchivedSubjects, setShowArchivedSubjects] = useState(false);
   const [compete, setCompete] = useState<CompeteSummary | null>(null);
@@ -665,8 +781,9 @@ export default function StatsScreen({
 
       {/* 4. TREND CHART */}
       <div className="surface mb-4 p-6 sm:p-7">
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold text-white">Focus trend</h3>
+          <div className="flex items-center gap-2">
           <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-xs font-bold">
             {([30, 90] as const).map((r) => (
               <button
@@ -693,10 +810,30 @@ export default function StatsScreen({
               </button>
             ))}
           </div>
+          <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-xs font-bold">
+            {(["line", "bar"] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => {
+                  setTrendMode(m);
+                  writeTrendMode(m);
+                }}
+                aria-pressed={trendMode === m}
+                className={`rounded-[10px] px-2.5 py-1.5 capitalize transition ${
+                  trendMode === m
+                    ? "bg-blue-400/15 text-blue-300"
+                    : "text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+          </div>
         </div>
-        <TrendChart data={trendData} />
+        <TrendChart data={trendData} mode={trendMode} />
         <p className="mt-2 text-[11px] text-slate-500">
-          Daily focused minutes · hover or tap the line for exact values
+          Daily focused minutes · hover or tap the {trendMode} for exact values
         </p>
       </div>
 
