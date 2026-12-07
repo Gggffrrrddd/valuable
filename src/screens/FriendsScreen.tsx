@@ -27,7 +27,14 @@ import {
   CIRCLE_FULL_MESSAGE,
   MAX_FRIENDS,
   OTHER_CIRCLE_FULL_MESSAGE,
+  TABLE_SEATS,
 } from "@/lib/friends";
+import {
+  fetchTableSeats,
+  fallbackSeatIds,
+  saveTableSeats,
+  type CircleFriend,
+} from "@/lib/tableSeats";
 
 interface FriendsScreenProps {
   onOpenStudyTable?: () => void;
@@ -88,6 +95,26 @@ export default function FriendsScreen({
   const [savingCharacter, setSavingCharacter] = useState(false);
   const [characterError, setCharacterError] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
+
+  // ── study-table seating (which friends sit with you) ──
+  const [seatIds, setSeatIds] = useState<string[] | null>(null);
+  const [seatSheetOpen, setSeatSheetOpen] = useState(false);
+  const [seatDraft, setSeatDraft] = useState<string[]>([]);
+  const [seatSaving, setSeatSaving] = useState(false);
+  const [seatError, setSeatError] = useState<string | null>(null);
+  // Friend id → avatar_character for the sheet, one batched read on open.
+  const [seatAvatars, setSeatAvatars] = useState<Record<string, string | null>>(
+    {},
+  );
+  const seatFriends: CircleFriend[] = friends.map((f) => ({
+    id: f.profile.id,
+    display_name: f.profile.display_name,
+  }));
+  // Effective seats = stored pick (still a friend) or the fallback order.
+  const seatFriendIds = seatIds ?? fallbackSeatIds(seatFriends);
+  const seatCount = seatFriendIds.filter((id) =>
+    seatFriends.some((f) => f.id === id),
+  ).length;
 
   const currentCharacter = resolveAvatarCharacter(profile?.avatar_character);
   const atFriendLimit = acceptedCount >= MAX_FRIENDS;
@@ -150,6 +177,22 @@ export default function FriendsScreen({
     },
     [session],
   );
+
+  // The stored study-table pick (null = never chosen → fallback order).
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    fetchTableSeats(session.user.id)
+      .then((selection) => {
+        if (!cancelled && selection) setSeatIds(selection.friendIds);
+      })
+      .catch(() => {
+        /* fallback order stays */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
 
   // Short polling mirrors the study-table pattern, so a new request appears
   // without a manual refresh. Hidden tabs skip the query.
@@ -347,6 +390,68 @@ export default function FriendsScreen({
     setTimeout(() => setCopied(false), 2000);
   }
 
+  /** Open the seat sheet pre-checked with whoever sits there right now. */
+  function openSeatSheet() {
+    setSeatError(null);
+    setSeatDraft(seatFriendIds.slice(0, TABLE_SEATS));
+    setSeatSheetOpen(true);
+    void loadSeatAvatars(seatFriends.map((f) => f.id));
+  }
+
+  /** One batched profile read (id + avatar_character) for the whole sheet.
+   *  Friends already known are skipped; a failure just keeps the initial. */
+  async function loadSeatAvatars(ids: string[]) {
+    const missing = ids.filter((id) => !(id in seatAvatars));
+    if (missing.length === 0) return;
+    try {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("id, avatar_character")
+        .in("id", missing);
+      if (error) throw error;
+      const rows = (data ?? []) as {
+        id: string;
+        avatar_character: string | null;
+      }[];
+      setSeatAvatars((prev) => {
+        const next = { ...prev };
+        for (const id of missing) next[id] = next[id] ?? null;
+        for (const row of rows) next[row.id] = row.avatar_character ?? null;
+        return next;
+      });
+    } catch (e) {
+      console.error("Seat avatars load error:", e);
+    }
+  }
+
+  function toggleSeat(friendId: string) {
+    setSeatDraft((prev) => {
+      if (prev.includes(friendId)) return prev.filter((id) => id !== friendId);
+      if (prev.length >= TABLE_SEATS) return prev;
+      return [...prev, friendId];
+    });
+  }
+
+  /** Optimistic save: apply locally, roll back if the database refuses. */
+  async function saveSeats() {
+    if (!session || seatSaving) return;
+    const previous = seatIds;
+    const next = seatDraft.slice(0, TABLE_SEATS);
+    setSeatError(null);
+    setSeatSaving(true);
+    setSeatIds(next);
+    setSeatSheetOpen(false);
+    try {
+      await saveTableSeats(session.user.id, next);
+    } catch (e) {
+      setSeatIds(previous);
+      setSeatSheetOpen(true);
+      setSeatError(mapFriendError(e));
+    } finally {
+      setSeatSaving(false);
+    }
+  }
+
   async function handleRefresh() {
     setRefreshing(true);
     await loadFriends(true);
@@ -393,6 +498,11 @@ export default function FriendsScreen({
     loadSeqRef.current += 1;
     setFriends((prev) => prev.filter((x) => x.profile.id !== f.profile.id));
     setAcceptedCount((count) => Math.max(0, count - 1));
+    // Their seat is gone as well (the stored row keeps the id; the table
+    // filters stale ids client-side, so this is only the local view).
+    setSeatIds((prev) =>
+      prev ? prev.filter((id) => id !== f.profile.id) : prev,
+    );
     try {
       if (session) {
         const myId = session.user.id;
@@ -716,15 +826,28 @@ export default function FriendsScreen({
         <h3 className="text-sm font-medium text-slate-300 flex items-center gap-1.5">
           <Users className="w-4 h-4" /> Your friends ({friends.length})
         </h3>
-        <button
-          onClick={handleRefresh}
-          className="text-xs text-slate-500 hover:text-white flex items-center gap-1 transition-colors"
-        >
-          <RefreshCw
-            className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`}
-          />
-          {lastRefresh ? `Updated ${timeAgo(lastRefresh)}` : "Refresh"}
-        </button>
+        <div className="flex items-center gap-2">
+          {/* Who sits at your study table — the cards below stay untouched. */}
+          <button
+            type="button"
+            onClick={openSeatSheet}
+            disabled={friends.length === 0}
+            className="flex items-center gap-1 rounded-lg border border-white/[.09] bg-white/[.03] px-2.5 py-1 text-xs font-bold text-stone-200 transition hover:border-white/20 hover:bg-white/[.06] disabled:opacity-50"
+            title="Choose who sits at your study table"
+          >
+            <BookOpen className="w-3 h-3" />
+            Study table {seatCount}/{TABLE_SEATS}
+          </button>
+          <button
+            onClick={handleRefresh}
+            className="text-xs text-slate-500 hover:text-white flex items-center gap-1 transition-colors"
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`}
+            />
+            {lastRefresh ? `Updated ${timeAgo(lastRefresh)}` : "Refresh"}
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -815,6 +938,114 @@ export default function FriendsScreen({
           saving={savingCharacter}
           error={characterError}
         />
+      )}
+
+      {seatSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => !seatSaving && setSeatSheetOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Choose who sits at your study table"
+            className="flex max-h-[85vh] w-full flex-col rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl sm:max-w-md sm:rounded-2xl"
+            style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="border-b border-slate-800 px-5 py-4">
+              <h3 className="font-display text-base font-bold text-white">
+                Study table
+              </h3>
+              <p className="mt-1 text-xs leading-5 text-slate-400">
+                Pick up to {TABLE_SEATS} friends to sit with you. You always
+                take the first seat.
+              </p>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2">
+              {friends.map((f) => {
+                const id = f.profile.id;
+                const checked = seatDraft.includes(id);
+                const full = !checked && seatDraft.length >= TABLE_SEATS;
+                const known = id in seatAvatars;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => toggleSeat(id)}
+                    disabled={full || seatSaving}
+                    aria-pressed={checked}
+                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+                      checked
+                        ? "bg-[#f6e3ba]/[.06]"
+                        : "hover:bg-white/[.04]"
+                    } disabled:opacity-40`}
+                  >
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                        checked
+                          ? "border-[#f6e3ba] bg-[#f6e3ba] text-slate-950"
+                          : "border-slate-600 text-transparent"
+                      }`}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                    {/* Same portrait the study table renders (profiles.
+                        avatar_character); the initial is only the fallback
+                        while the batched read is in flight or failed. */}
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-white/[.03] text-xs font-bold text-stone-300">
+                      {known ? (
+                        <CharacterPortrait
+                          character={resolveAvatarCharacter(seatAvatars[id])}
+                          className="h-full w-full"
+                        />
+                      ) : (
+                        (f.profile.display_name || "?"
+                        ).slice(0, 1).toUpperCase()
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-100">
+                      {f.profile.display_name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="border-t border-slate-800 px-5 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-400">
+                  {seatDraft.length}/{TABLE_SEATS} selected
+                  {seatDraft.length >= TABLE_SEATS && (
+                    <span className="ml-2 text-slate-500">
+                      Pehle kisi ko hatao
+                    </span>
+                  )}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSeatSheetOpen(false)}
+                    disabled={seatSaving}
+                    className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-bold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void saveSeats()}
+                    disabled={seatSaving}
+                    className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {seatSaving ? "Saving…" : "Done"}
+                  </button>
+                </div>
+              </div>
+              {seatError && (
+                <p className="mt-2 text-red-400 text-xs">{seatError}</p>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {removeTarget && (

@@ -12,6 +12,12 @@ import {
   replicateChairs,
   type ObjectTransform,
 } from '@/components/circle-table/transformConfig';
+import {
+  fallbackSeatIds,
+  fetchTableSeats,
+  seatedFriendsFor,
+  type CircleFriend,
+} from '@/lib/tableSeats';
 import { ArrowLeft } from 'lucide-react';
 
 /** Friend-status poll cadence while this screen is open in the foreground. */
@@ -197,12 +203,6 @@ interface StudyTableScreenProps {
   backLabel?: string;
 }
 
-interface CircleFriend {
-  id: string;
-  display_name: string;
-  avatar_character?: string | null;
-}
-
 async function fetchCircleFriends(userId: string): Promise<CircleFriend[]> {
   const { data: friendships, error } = await supabase
     .from('friendships')
@@ -237,6 +237,8 @@ async function fetchCircleFriends(userId: string): Promise<CircleFriend[]> {
 export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: StudyTableScreenProps) {
   const { profile, session } = useAuth();
   const [friends, setFriends] = useState<CircleFriend[] | null>(null);
+  // Study-table choice: null = never chosen (fallback order).
+  const [seatIds, setSeatIds] = useState<string[] | null>(null);
   const [statuses, setStatuses] = useState<Record<string, CirclePresenceStatus>>({});
   const [ownState, setOwnState] = useState<LocalFocusState>(() => readLocalFocusState());
   const openBookTransforms = OPEN_BOOK_TRANSFORMS;
@@ -251,6 +253,15 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
       .catch((e) => {
         console.error('Circle friends load error:', e);
         if (!cancelled) setFriends([]);
+      });
+    // The table's own selection; a missing row/failed read keeps the
+    // fallback order, so the table never waits on it.
+    fetchTableSeats(session.user.id)
+      .then((selection) => {
+        if (!cancelled && selection) setSeatIds(selection.friendIds);
+      })
+      .catch(() => {
+        /* keep fallback */
       });
     return () => {
       cancelled = true;
@@ -355,7 +366,13 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
     };
   }, []);
 
-  const seatedFriends: SeatOccupant[] = (friends || []).map((f) => ({
+  // Seat 0 is always you; the friends on the other seats are the user's pick
+  // (stale ids dropped), or the old first-five order until they pick.
+  const seatFriendIds = seatIds ?? fallbackSeatIds(friends || []);
+  const seatedFriends: SeatOccupant[] = seatedFriendsFor(
+    friends || [],
+    seatFriendIds,
+  ).map((f) => ({
     id: f.id,
     name: f.display_name,
     status: statuses[f.id] ?? 'offline',
