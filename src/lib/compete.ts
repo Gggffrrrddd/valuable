@@ -2,7 +2,7 @@ import { supabase } from "./supabase";
 import { isNetworkError } from "./networkErrors";
 import { readUserCache, writeUserCache } from "./offlineCache";
 import type { CompeteGoal } from "../types";
-import { dayKey } from "./localDay";
+import { dayKey, todayDayKey } from "./localDay";
 import { withOptionalTz } from "./sessionTz";
 
 /**
@@ -96,6 +96,19 @@ export async function fetchActiveGoal(
   return goal;
 }
 
+/**
+ * First day of the ritual. `start_date` is the user's LOCAL day, so a goal
+ * planted at 00:30 in India begins today, not on yesterday's UTC date.
+ * Rows written before the client sent it (or by the DB's UTC default) keep
+ * the stored value; only a missing value is derived, in the local zone.
+ */
+export function goalStartDay(goal: CompeteGoal): string {
+  if (goal.start_date) return goal.start_date;
+  // Rare: a goal cached before start_date existed — derive its local day
+  // instead of slicing the UTC instant.
+  return goal.created_at ? dayKey(goal.created_at) : todayDayKey();
+}
+
 export async function createGoal(
   userId: string,
   examDate: string,
@@ -108,7 +121,9 @@ export async function createGoal(
       user_id: userId,
       exam_date: examDate,
       daily_target_hours: dailyTargetHours,
-      start_date: todayKey(),
+      // Sent explicitly (the DB default is UTC): the goal must start on the
+      // day the user sees on their own calendar.
+      start_date: todayDayKey(),
       dream_images: dreamImages.slice(0, 1),
     })
     .select("*")
@@ -162,7 +177,7 @@ export function buildDayRecords(
   today: string = todayKey(),
   savedTargets?: Map<string, number>,
 ): DayRecord[] {
-  const start = goal.start_date || goal.created_at.slice(0, 10);
+  const start = goalStartDay(goal);
   const end = daysBetween(today, goal.exam_date) >= 0 ? today : goal.exam_date;
   const total = daysBetween(start, end);
   if (total < 0) return [];

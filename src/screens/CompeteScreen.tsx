@@ -23,6 +23,7 @@ import {
   uploadDreamImage,
   saveDreamImages,
   deleteDreamImage,
+  goalStartDay,
   todayKey,
   daysBetween,
   buildGoalSummary,
@@ -199,7 +200,7 @@ export default function CompeteScreen() {
       const g = await fetchActiveGoal(session.user.id);
       setGoal(g);
       if (g) {
-        const since = g.start_date || g.created_at.slice(0, 10);
+        const since = goalStartDay(g);
         const [minutes, saved] = await Promise.all([
           fetchMinutesByDate(session.user.id, since),
           fetchDayRecords(g.id),
@@ -486,10 +487,7 @@ export default function CompeteScreen() {
                 </h2>
                 <p className="mt-1 text-xs leading-5 text-stone-400">
                   Your final{" "}
-                  {daysBetween(
-                    goal.start_date || goal.created_at.slice(0, 10),
-                    goal.exam_date,
-                  ) + 1}
+                  {daysBetween(goalStartDay(goal), goal.exam_date) + 1}
                   -day goal is complete. Every number below comes from your
                   tracked focus.
                 </p>
@@ -555,7 +553,7 @@ export default function CompeteScreen() {
         )}
         <GoalHeatmap
           userId={session.user.id}
-          startDate={goal.start_date || goal.created_at.slice(0, 10)}
+          startDate={goalStartDay(goal)}
           examDate={goal.exam_date}
           targetHours={Number(goal.daily_target_hours)}
           records={records}
