@@ -182,6 +182,24 @@ function paletteFor(i: number): Palette {
  *  match its colours. Read-only: the field, its count and its reveal are not
  *  touched by this. */
 let ACTIVE_PALETTE: Palette | null = null;
+/** Full-size source of the painting on the easel — the finished-copy view at
+ *  session end shows the artwork itself, never a re-pick. Set at mount, which
+ *  is the same moment the easel starts revealing it. */
+let ACTIVE_SRC: string | null = null;
+
+/** The artwork this session is painting. Falls back to the last reserved
+ *  slot (the cursor stores the NEXT index, so the current one is one back). */
+export function getActivePaintingSrc(): string {
+  if (ACTIVE_SRC) return ACTIVE_SRC;
+  try {
+    const total = PAINTINGS.length;
+    const raw = parseInt(localStorage.getItem(PAINT_INDEX_KEY) ?? '0', 10) || 0;
+    const next = ((raw % total) + total) % total;
+    return PAINTINGS[(next - 1 + total) % total].src;
+  } catch {
+    return PAINTINGS[0].src;
+  }
+}
 
 export function getActivePalette(): Palette {
   if (ACTIVE_PALETTE) return ACTIVE_PALETTE;
@@ -603,11 +621,13 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
       if (attempts >= total) return; // all failed — stay blank, never loop forever
       idx = (idx + 1) % total;
       writeIdx(idx + 1);
+      ACTIVE_SRC = PAINTINGS[idx].src; // the fallback is what actually shows
       img.src = PAINTINGS[idx].src;
     };
     s.current.paintIdx = idx;
     s.current.pal = paletteFor(idx);
     ACTIVE_PALETTE = s.current.pal;
+    ACTIVE_SRC = PAINTINGS[idx].src;
     img.src = PAINTINGS[idx].src;
     writeIdx(idx + 1); // reserve: next session continues the sequence
     // Warm the HTTP cache for the following painting (silent, no handlers).

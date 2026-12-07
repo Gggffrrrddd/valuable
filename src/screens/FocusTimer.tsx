@@ -27,6 +27,7 @@ import GardenVisual from "@/components/focus-visuals/GardenVisual";
 import FlipClock from "@/components/FlipClock";
 import LeafPicker from "@/components/LeafPicker";
 import StudyMusicPlayer from "@/components/StudyMusicPlayer";
+import PaintingFinale from "@/components/focus-visuals/PaintingFinale";
 import PremiumLock from "@/components/premium/PremiumLock";
 import { useAuth } from "@/lib/auth";
 import { setImmersiveStage } from "@/lib/systemBars";
@@ -70,6 +71,10 @@ import {
   syncLiveFocus,
   clearLiveFocus,
 } from "@/lib/localSession";
+import {
+  clearDurableLiveSession,
+  writeDurableLiveSession,
+} from "@/lib/durableSession";
 
 interface FocusTimerProps {
   onComplete: (
@@ -78,6 +83,7 @@ interface FocusTimerProps {
     completedFully: boolean,
     breakMinutes: number,
     delayNavigation?: boolean,
+    times?: { startedAtMs: number; endedAtMs: number },
   ) => Promise<() => void> | void;
   /** Peek at the study table mid-session. The wall-clock timer keeps running; visuals rehydrate on return. */
   onOpenStudyTable?: () => void;
@@ -148,6 +154,7 @@ export function readStoredSession(): StoredSession | null {
 
 export function clearSessionStorage() {
   clearLiveFocus();
+  clearDurableLiveSession();
   sessionStorage.removeItem(SESSION_START_KEY);
   sessionStorage.removeItem(SESSION_DURATION_KEY);
   sessionStorage.removeItem(SESSION_PAUSED_AT_KEY);
@@ -475,7 +482,59 @@ export default function FocusTimer({
 
   const navigateToNextScreenRef = useRef<(() => void) | null>(null);
 
+  /**
+   * Mirror the live session into localStorage so an OS kill / swipe-away /
+   * reboot can recover it on the next launch (App.tsx does the recovery).
+   * Written on start, pause, resume and quit-confirm only — the sessionStorage
+   * keys stay the single source of truth while the WebView is alive.
+   */
+  const persistDurableLiveSession = useCallback(() => {
+    const s = readStoredSession();
+    const uid = session?.user.id;
+    if (!s || !uid) return;
+    writeDurableLiveSession({
+      userId: uid,
+      startMs: s.startMs,
+      durationMs: s.durationMs,
+      pausedAtMs: s.pausedAtMs,
+      pausedTotalMs: s.pausedTotalMs,
+      subjectTag: s.subjectTag,
+      breakMinutes: s.breakMinutes,
+    });
+  }, [session]);
+
+  const completionStartedRef = useRef(false);
+
+  /**
+   * Particle Painting finishes on the artwork itself: the last phase shows the
+   * painting full screen with a single close button, and the break starts when
+   * it is closed (or after five seconds). It therefore owns the navigation
+   * away from the session, like the butterfly finale.
+   */
+  const bladeFinaleActive =
+    visualTheme === "blade" && !minimalMode && !visualFallback;
+  const bladeFinaleRef = useRef(false);
+  bladeFinaleRef.current = bladeFinaleActive;
+
+  /** Leave for the break screen as soon as the nav callback exists. */
+  const goToBreak = useCallback(() => {
+    let tries = 0;
+    const attempt = () => {
+      const go = navigateToNextScreenRef.current;
+      if (go) {
+        go();
+        return;
+      }
+      tries += 1;
+      if (tries <= 10) window.setTimeout(attempt, 100);
+    };
+    attempt();
+  }, []);
+
   const completeSession = useCallback(async () => {
+    // Two triggers can race (the 1 s interval and the boot effect): one save.
+    if (completionStartedRef.current) return;
+    completionStartedRef.current = true;
     if (intervalRef.current) {
       clearInterval(intervalRef.current);
       intervalRef.current = null;
@@ -484,29 +543,39 @@ export default function FocusTimer({
 
     const s = readStoredSession();
     const duration = s ? s.durationMs / 1000 : totalFocusSeconds;
+    // Real end = start + paused time + duration, not "the moment we noticed".
+    const times = s
+      ? {
+          startedAtMs: s.startMs,
+          endedAtMs: s.startMs + s.pausedTotalMs + s.durationMs,
+        }
+      : undefined;
     clearSessionStorage();
 
+    // Save first, navigate second. The old code saved inside a 1300 ms timeout
+    // that an unmount could cancel — that is the loss window this closes. The
+    // delay now only holds the navigation/visual finale.
+    const navFn = await onComplete(
+      duration,
+      sessionSubjectRef.current,
+      true,
+      sessionBreakRef.current,
+      true,
+      times,
+    );
+    if (navFn) navigateToNextScreenRef.current = navFn;
+
     if (visualTheme === "butterfly") {
-      // For butterfly, save stats immediately but delay navigation until finale finishes.
-      const navFn = await onComplete(
-        duration,
-        sessionSubjectRef.current,
-        true,
-        sessionBreakRef.current,
-        true,
-      );
-      if (navFn) navigateToNextScreenRef.current = navFn;
-    } else {
-      completionRef.current = setTimeout(() => {
-        onComplete(
-          duration,
-          sessionSubjectRef.current,
-          true,
-          sessionBreakRef.current,
-          false,
-        );
-      }, 1300);
+      // Butterfly finale owns navigation; navFn runs when it finishes.
+      return;
     }
+    if (bladeFinaleRef.current) {
+      // Particle Painting finale (finished artwork) owns it the same way.
+      return;
+    }
+    completionRef.current = setTimeout(() => {
+      navigateToNextScreenRef.current?.();
+    }, 1300);
   }, [onComplete, totalFocusSeconds, visualTheme]);
 
   useEffect(() => {
@@ -517,13 +586,16 @@ export default function FocusTimer({
     sessionSubjectRef.current = s.subjectTag;
     sessionBreakRef.current = s.breakMinutes;
     setActiveDurationSeconds(s.durationMs / 1000);
+    // Covers a session started on an older build (no mirror yet) so the next
+    // kill can still recover it.
+    persistDurableLiveSession();
     if (s.remainingMs <= 0) {
       completeSession();
     } else {
       // Resumed live session (reload/table return) — trap back like a start.
       pushTimerHistory();
     }
-  }, [completeSession]);
+  }, [completeSession, persistDurableLiveSession]);
 
   useEffect(() => {
     if (phase === "config") setSecondsLeft(totalFocusSeconds);
@@ -575,6 +647,7 @@ export default function FocusTimer({
     sessionStorage.setItem(SESSION_SUBJECT_KEY, subjectTag || "");
     sessionStorage.setItem(SESSION_BREAK_KEY, String(breakMinutes));
     syncLiveFocus();
+    persistDurableLiveSession();
     // New session, new phrase: clear the cached pick so the garden draws a
     // fresh one (GardenVisual mounts after this, once phase becomes 'focus').
     sessionStorage.removeItem(SESSION_PHRASE_KEY);
@@ -590,6 +663,7 @@ export default function FocusTimer({
     if (intervalRef.current) clearInterval(intervalRef.current);
     sessionStorage.setItem(SESSION_PAUSED_AT_KEY, String(Date.now()));
     syncLiveFocus();
+    persistDurableLiveSession();
     setPhase("paused");
   }
 
@@ -605,6 +679,7 @@ export default function FocusTimer({
       );
       sessionStorage.removeItem(SESSION_PAUSED_AT_KEY);
       syncLiveFocus();
+      persistDurableLiveSession();
     }
     setPhase("focus");
   }
@@ -613,6 +688,7 @@ export default function FocusTimer({
     if (intervalRef.current) clearInterval(intervalRef.current);
     sessionStorage.setItem(SESSION_PAUSED_AT_KEY, String(Date.now()));
     syncLiveFocus();
+    persistDurableLiveSession();
     setPhase("paused");
     setShowQuitConfirm(true);
   }
@@ -667,7 +743,7 @@ export default function FocusTimer({
         </div>
 
         {onOpenStudyTable && phase !== "completing" && (
-          <div className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-20 flex flex-col items-end gap-3">
+          <div className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-[45] flex flex-col items-end gap-3">
             <button
               type="button"
               onClick={onOpenStudyTable}
@@ -776,7 +852,7 @@ export default function FocusTimer({
 
         {/* See your friends + focus music — same bottom-right cluster as other visuals */}
         {onOpenStudyTable && phase !== "completing" && (
-          <div className="absolute bottom-6 right-5 z-20 flex flex-col items-end gap-3">
+          <div className="absolute bottom-6 right-5 z-[45] flex flex-col items-end gap-3">
             <button
               type="button"
               onClick={onOpenStudyTable}
@@ -1031,7 +1107,7 @@ export default function FocusTimer({
         {/* See your friends — peeks at the study table while the timer runs on */}
         {onOpenStudyTable && phase !== "completing" && (
           <div
-            className={`absolute bottom-6 right-5 flex flex-col items-end gap-3 ${visualTheme === "solar-system" ? "z-[55]" : "z-20"}`}
+            className={`absolute bottom-6 right-5 flex flex-col items-end gap-3 ${visualTheme === "solar-system" ? "z-[55]" : "z-[45]"}`}
           >
             <button
               type="button"
@@ -1130,6 +1206,10 @@ export default function FocusTimer({
               </div>
             </div>
           </div>
+        )}
+
+        {phase === "completing" && bladeFinaleActive && (
+          <PaintingFinale onDone={goToBreak} />
         )}
       </div>
       </VisualErrorBoundary>

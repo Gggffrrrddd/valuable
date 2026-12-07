@@ -87,6 +87,35 @@ export function clearLiveFocus(): void {
   }
 }
 
+/**
+ * The raw cross-tab marker, or null when no session is mirrored. Reminder
+ * planning reads it so a session that already finished (but whose app was
+ * killed before the save) still counts as "studied today".
+ */
+export function readLiveFocusMarker(): LiveFocusMarker | null {
+  try {
+    const raw = localStorage.getItem(LIVE_FOCUS_KEY);
+    if (!raw) return null;
+    const marker = JSON.parse(raw) as LiveFocusMarker;
+    if (!marker || !Number.isFinite(marker.startMs) || marker.startMs <= 0) return null;
+    if (!Number.isFinite(marker.durationMs) || marker.durationMs <= 0) return null;
+    return {
+      startMs: marker.startMs,
+      durationMs: marker.durationMs,
+      pausedAtMs:
+        typeof marker.pausedAtMs === "number" && Number.isFinite(marker.pausedAtMs)
+          ? marker.pausedAtMs
+          : null,
+      pausedTotalMs:
+        typeof marker.pausedTotalMs === "number" && Number.isFinite(marker.pausedTotalMs)
+          ? Math.max(0, marker.pausedTotalMs)
+          : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Elapsed focus milliseconds for a live session, or 0 when none is running. */
 export function readLiveFocusElapsedMs(now = Date.now()): number {
   try {

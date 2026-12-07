@@ -4,6 +4,23 @@ import { App as CapacitorApp } from "@capacitor/app";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { initSystemBars } from "@/lib/systemBars";
 import { restoreAfterSession } from "@/lib/focusDnd";
+import { readDurableLiveSession } from "@/lib/durableSession";
+import {
+  SESSION_BREAK_KEY,
+  SESSION_DURATION_KEY,
+  SESSION_PAUSED_AT_KEY,
+  SESSION_PAUSED_TOTAL_KEY,
+  SESSION_START_KEY,
+  SESSION_SUBJECT_KEY,
+  clearLiveFocus,
+  syncLiveFocus,
+} from "@/lib/localSession";
+import { REMINDER_PREFS_EVENT } from "@/lib/reminderPrefs";
+import {
+  cancelReminders,
+  listenForReminderTaps,
+  planReminders,
+} from "@/lib/reminders";
 import {
   SESSION_QUEUE_SYNCED_EVENT,
   enqueueSession,
@@ -293,6 +310,162 @@ function AppContent() {
   // Publish this user's presence while the app is foregrounded, so friends'
   // study tables can see them. Skips beats while the tab is hidden.
   const userId = session?.user.id;
+
+  /**
+   * A2/A6 (native only — a web tab keeps its own sessionStorage, so there is
+   * nothing to recover and nothing to clear).
+   *
+   * When the WebView was killed mid-session the sessionStorage keys are gone
+   * but the durable mirror is not. If the session is still running it is
+   * rebuilt into those same keys and the normal resume path (screen = timer)
+   * takes over; if it already ended it is saved once with its real times and
+   * the user lands on the break screen. Anything unreadable (>24 h, another
+   * user) is dropped without inventing a completion.
+   */
+  const recoveredUserRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !userId) return;
+    if (recoveredUserRef.current === userId) return;
+    recoveredUserRef.current = userId;
+
+    // sessionStorage wins when it still has a session (reload, table return).
+    if (readStoredSession()) return;
+
+    const durable = readDurableLiveSession();
+    if (!durable) {
+      clearLiveFocus();
+      return;
+    }
+
+    const now = Date.now();
+    const endMs = durable.startMs + durable.pausedTotalMs + durable.durationMs;
+
+    if (durable.userId !== userId) {
+      // Another account's session: never restore or save it for this user.
+      clearLiveFocus();
+      return;
+    }
+
+    if (now - durable.startMs > 24 * 60 * 60 * 1000) {
+      clearSessionStorage();
+      return;
+    }
+
+    // A paused session stops the clock, so it can never "end" on its own —
+    // even if the naive end timestamp is already in the past, it is still
+    // resumable. Only a running session can have ended while the app was gone.
+    const paused = durable.pausedAtMs !== null;
+    if (paused || now < endMs) {
+      sessionStorage.setItem(SESSION_START_KEY, String(durable.startMs));
+      sessionStorage.setItem(
+        SESSION_DURATION_KEY,
+        String(Math.round(durable.durationMs / 1000)),
+      );
+      if (durable.pausedAtMs !== null) {
+        sessionStorage.setItem(SESSION_PAUSED_AT_KEY, String(durable.pausedAtMs));
+      } else {
+        sessionStorage.removeItem(SESSION_PAUSED_AT_KEY);
+      }
+      sessionStorage.setItem(
+        SESSION_PAUSED_TOTAL_KEY,
+        String(durable.pausedTotalMs),
+      );
+      sessionStorage.setItem(SESSION_SUBJECT_KEY, durable.subjectTag ?? "");
+      sessionStorage.setItem(SESSION_BREAK_KEY, String(durable.breakMinutes));
+      syncLiveFocus();
+      breadcrumb("session", "recovered live session", {
+        remainingSeconds: Math.round((endMs - now) / 1000),
+      });
+      setScreen("timer");
+      return;
+    }
+
+    // Ended while the app was gone: one save with the real wall-clock times.
+    const durationSeconds = Math.round(durable.durationMs / 1000);
+    const saved = durationSeconds >= 10;
+    if (saved) {
+      try {
+        enqueueSession({
+          userId,
+          subjectTag: durable.subjectTag,
+          durationSeconds,
+          completedFully: true,
+          startedAt: new Date(durable.startMs).toISOString(),
+          endedAt: new Date(endMs).toISOString(),
+        });
+        void flushSessionQueue(userId);
+        // Today is no longer empty: drop today's daily/streak reminders.
+        void planReminders(userId);
+        breadcrumb("session", "recovered finished session", { durationSeconds });
+      } catch (error) {
+        console.error("Recovered session queue error:", error);
+      }
+    }
+    clearSessionStorage();
+    if (saved) {
+      setBreakMinutes(durable.breakMinutes);
+      setScreen("break");
+    } else {
+      setScreen("tab");
+    }
+  }, [userId]);
+
+  // B4: reminders are re-planned on launch, foreground, sign-in and each
+  // preference change; signing out cancels every reminder id.
+  const previousReminderUserRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    if (!userId) {
+      if (previousReminderUserRef.current) {
+        previousReminderUserRef.current = null;
+        void cancelReminders();
+      }
+      return;
+    }
+    previousReminderUserRef.current = userId;
+    void planReminders(userId);
+
+    let disposed = false;
+    let handle: { remove: () => Promise<void> } | undefined;
+    void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) void planReminders(userId);
+    }).then((listener) => {
+      if (disposed) void listener.remove();
+      else handle = listener;
+    });
+    const onPrefsChanged = () => {
+      void planReminders(userId);
+    };
+    window.addEventListener(REMINDER_PREFS_EVENT, onPrefsChanged);
+    return () => {
+      disposed = true;
+      void handle?.remove();
+      window.removeEventListener(REMINDER_PREFS_EVENT, onPrefsChanged);
+    };
+  }, [userId]);
+
+  // B8: tapping a reminder opens Home (where Start Focus lives). A running
+  // session is left exactly where it is.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let handle: { remove: () => Promise<void> } | null = null;
+    void listenForReminderTaps(() => {
+      const live = readStoredSession();
+      if (live && live.remainingMs > 0) return;
+      setTab("home");
+      setScreen("tab");
+    }).then((listener) => {
+      if (!listener) return;
+      if (disposed) void listener.remove();
+      else handle = listener;
+    });
+    return () => {
+      disposed = true;
+      void handle?.remove();
+    };
+  }, []);
+
   useEffect(() => {
     if (!userId) return;
     void billing.init(userId);
@@ -393,6 +566,7 @@ function AppContent() {
     completedFully: boolean,
     breakMins: number,
     delayNavigation: boolean = false,
+    times?: { startedAtMs: number; endedAtMs: number },
   ) {
     const doNavigate = () => {
       if (durationSeconds < 10 && !completedFully) {
@@ -420,6 +594,10 @@ function AppContent() {
         subjectTag,
         durationSeconds,
         completedFully,
+        // Real wall clock when the timer knows it (A3): a late save must not
+        // record "now" as the end of a session that ended minutes ago.
+        startedAt: times ? new Date(times.startedAtMs).toISOString() : undefined,
+        endedAt: times ? new Date(times.endedAtMs).toISOString() : undefined,
       });
       breadcrumb("session", "focus_sessions queued", {
         durationSeconds,
@@ -437,6 +615,9 @@ function AppContent() {
     // Fire and forget: navigation must not wait for the network, and the
     // queue retries on its own until Supabase confirms the row.
     void flushSessionQueue(session.user.id);
+    // A completed session changes "studied today": re-plan so today's daily
+    // reminder and today's streak saver are not sent.
+    void planReminders(session.user.id);
 
     if (!delayNavigation) {
       doNavigate();

@@ -13,10 +13,13 @@ import { supabase } from "@/lib/supabase";
 import { clearSessionQueueForUser } from "@/lib/sessionQueue";
 import SettingsSubjects from "@/components/SettingsSubjects";
 import SettingsFocus from "@/components/SettingsFocus";
+import SettingsReminders from "@/components/SettingsReminders";
 import { handleLegalLink } from "@/lib/legalDocs";
 import { isNativeApp } from "@/lib/externalLinks";
 import { NETWORK_ERROR_MESSAGE, isNetworkError } from "@/lib/networkErrors";
 import { clearUserCache } from "@/lib/offlineCache";
+import { clearReminderPrefs } from "@/lib/reminderPrefs";
+import { cancelReminders } from "@/lib/reminders";
 
 interface SettingsScreenProps {
   onBack: () => void;
@@ -62,6 +65,10 @@ export default function SettingsScreen({ onBack }: SettingsScreenProps) {
       if (profile) {
         clearSessionQueueForUser(profile.id);
         clearUserCache(profile.id);
+        // Per-user reminder choice and any pending reminder notification go
+        // with the account; the sign-out below cancels the rest.
+        clearReminderPrefs(profile.id);
+        await cancelReminders();
       }
       await signOut();
     } catch (e) {
@@ -112,6 +119,8 @@ export default function SettingsScreen({ onBack }: SettingsScreenProps) {
         </section>
 
         <SettingsFocus />
+
+        <SettingsReminders />
 
         <SettingsSubjects />
 

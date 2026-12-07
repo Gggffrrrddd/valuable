@@ -47,6 +47,14 @@ export interface SessionQueueInput {
   subjectTag: string | null;
   durationSeconds: number;
   completedFully: boolean;
+  /**
+   * Real wall-clock times, ISO. Used by a late recovery of a session that ended
+   * while the app was gone, and by normal completion (stored start + computed
+   * end) so the row matches the timer instead of the save moment. Callers that
+   * omit them keep the old behaviour: end = now, start = end - duration.
+   */
+  startedAt?: string;
+  endedAt?: string;
 }
 
 export interface FlushResult {
@@ -91,7 +99,21 @@ function isQueuedSession(value: unknown): value is QueuedSession {
   );
 }
 
+/**
+ * Sessions written while localStorage refused the write (quota, private mode).
+ * They live for the app's lifetime only: every flush retries them, and they are
+ * never silently dropped. Small on purpose — one entry per finished session.
+ */
+let memoryQueue: QueuedSession[] = [];
+
 function readQueue(): QueuedSession[] {
+  const stored = readStoredQueue();
+  if (memoryQueue.length === 0) return stored;
+  const seen = new Set(stored.map((entry) => entry.id));
+  return [...stored, ...memoryQueue.filter((entry) => !seen.has(entry.id))];
+}
+
+function readStoredQueue(): QueuedSession[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -115,9 +137,18 @@ function writeQueue(entries: QueuedSession[]): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+    memoryQueue = [];
   } catch (error) {
-    console.error("Session queue write failed:", error);
+    // Keep the sessions in memory so the next flush can still save them.
+    console.error("Session queue write failed; holding sessions in memory:", error);
+    memoryQueue = entries;
   }
+}
+
+function parseTimestamp(value: string | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
 /**
@@ -125,16 +156,23 @@ function writeQueue(entries: QueuedSession[]): void {
  * write: it is the only step that guarantees the session is not lost.
  */
 export function enqueueSession(input: SessionQueueInput): QueuedSession {
-  const endedAt = new Date();
+  const now = Date.now();
+  const requestedEnd = parseTimestamp(input.endedAt);
+  const requestedStart = parseTimestamp(input.startedAt);
+  const endedMs = requestedEnd ?? now;
+  const startedMs =
+    requestedStart !== null && requestedStart <= endedMs
+      ? requestedStart
+      : Math.max(0, endedMs - Math.max(0, input.durationSeconds) * 1000);
   const entry: QueuedSession = {
     id: createId(),
     userId: input.userId,
     subjectTag: input.subjectTag,
-    startedAt: new Date(endedAt.getTime() - input.durationSeconds * 1000).toISOString(),
-    endedAt: endedAt.toISOString(),
+    startedAt: new Date(startedMs).toISOString(),
+    endedAt: new Date(endedMs).toISOString(),
     durationSeconds: input.durationSeconds,
     completedFully: input.completedFully,
-    queuedAt: endedAt.getTime(),
+    queuedAt: now,
     attempts: 0,
     nextAttemptAt: 0,
     failed: false,
@@ -289,5 +327,6 @@ export function readQueuedSessions(userId: string): QueuedSession[] {
 
 /** Drop every queued session of one user (account deletion). */
 export function clearSessionQueueForUser(userId: string): void {
+  memoryQueue = memoryQueue.filter((entry) => entry.userId !== userId);
   writeQueue(readQueue().filter((entry) => entry.userId !== userId));
 }

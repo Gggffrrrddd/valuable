@@ -22,7 +22,7 @@ import { readFocusPrefs, setFocusAlert, setFocusDnd } from "@/lib/focusPrefs";
  * switch only stays on once the grant is actually there (re-checked every
  * time the app comes back to the foreground, which also covers revocation).
  */
-function Toggle({
+export function Toggle({
   on,
   label,
   onChange,
