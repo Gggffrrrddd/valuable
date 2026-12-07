@@ -16,6 +16,9 @@ export const SESSION_BREAK_KEY = 'valuable-session-break';
 /** Garden finale choices, persisted so a mid-session refresh keeps them. */
 export const SESSION_PALETTE_KEY = 'valuable-session-palette';
 export const SESSION_PHRASE_KEY = 'valuable-session-phrase';
+/** Particle Painting index pinned for the live session (same idea as the two
+ *  above): leaving the stage and coming back must not re-pick the artwork. */
+export const SESSION_PAINTING_KEY = 'valuable-session-painting';
 
 export type LocalFocusState = 'idle' | 'focusing' | 'paused';
 

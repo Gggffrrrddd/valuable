@@ -1,6 +1,9 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { breadcrumb } from '@/lib/telemetry';
 import { deadlineStep, particleDepartedFraction } from './particleTiming';
+import { SESSION_PAINTING_KEY, SESSION_START_KEY } from '@/lib/localSession';
+import { setDurablePaintingIndex } from '@/lib/durableSession';
+import { useAuth } from '@/lib/auth';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 //
@@ -315,6 +318,7 @@ interface Props { progress: number; running: boolean; duration?: number }
 
 export default function ParticlePainting({ progress, running, duration = 0 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const userId = useAuth().session?.user.id ?? null;
 
   const s = useRef({
     dots: [] as Dot[],
@@ -336,6 +340,7 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     img: null as HTMLImageElement | null,
     pal: null as Palette | null,
     paintIdx: 0,
+    paints: -1,        // artwork index this canvas is showing (-1: none yet)
   });
 
   // ── init / resize ─────────────────────────────────────────────────────────
@@ -610,7 +615,37 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
         /* storage unavailable — sequence restarts, harmless */
       }
     };
-    let idx = readIdx();
+    // The session pins its artwork: leaving the focus stage (study table) and
+    // coming back remounts this component, and re-reading the round-robin
+    // cursor there used to swap BOTH the painting and the particle palette
+    // mid-session. A valid pinned index wins and the cursor is left alone;
+    // otherwise reserve the next slot exactly as before.
+    const pinned = (): number | null => {
+      try {
+        const raw = sessionStorage.getItem(SESSION_PAINTING_KEY);
+        if (raw === null) return null;
+        if (!/^\d+$/.test(raw.trim())) return null;
+        const n = Number(raw);
+        return n >= 0 && n < total ? n : null;
+      } catch {
+        return null;
+      }
+    };
+    const pinnedIdx = pinned();
+    // Auth can settle after the first run (userId is a dependency): a pinned
+    // slot this canvas does not show yet switches the artwork in place, so
+    // the visual never ends up on a different painting than the session.
+    const cur = s.current;
+    if (pinnedIdx !== null && cur.img && cur.paints !== pinnedIdx) {
+      cur.paintIdx = pinnedIdx;
+      cur.pal = paletteFor(pinnedIdx);
+      ACTIVE_PALETTE = cur.pal;
+      ACTIVE_SRC = PAINTINGS[pinnedIdx].src;
+      cur.img.src = PAINTINGS[pinnedIdx].src;
+      cur.paints = pinnedIdx;
+      return;
+    }
+    let idx = pinnedIdx ?? readIdx();
     let attempts = 0;
     const img = new Image();
     img.onload = () => { s.current.imgReady = true; s.current.revealDirty = true; };
@@ -622,14 +657,28 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
       idx = (idx + 1) % total;
       writeIdx(idx + 1);
       ACTIVE_SRC = PAINTINGS[idx].src; // the fallback is what actually shows
+      s.current.paints = idx;
       img.src = PAINTINGS[idx].src;
     };
     s.current.paintIdx = idx;
+    s.current.paints = idx;
     s.current.pal = paletteFor(idx);
     ACTIVE_PALETTE = s.current.pal;
     ACTIVE_SRC = PAINTINGS[idx].src;
     img.src = PAINTINGS[idx].src;
-    writeIdx(idx + 1); // reserve: next session continues the sequence
+    if (pinnedIdx === null) {
+      writeIdx(idx + 1); // reserve: next session continues the sequence
+      // Pin this artwork to the live session (only when one is running) so a
+      // remount or an OS kill restores the same painting and palette.
+      try {
+        if (sessionStorage.getItem(SESSION_START_KEY) !== null) {
+          sessionStorage.setItem(SESSION_PAINTING_KEY, String(idx));
+          if (userId) setDurablePaintingIndex(userId, idx);
+        }
+      } catch {
+        /* storage unavailable — the session just re-picks, harmless */
+      }
+    }
     // Warm the HTTP cache for the following painting (silent, no handlers).
     const warm = new Image();
     warm.src = PAINTINGS[(idx + 1) % total].src;
@@ -640,7 +689,7 @@ export default function ParticlePainting({ progress, running, duration = 0 }: Pr
     const ro = new ResizeObserver(init);
     if (canvasRef.current) ro.observe(canvasRef.current);
     return () => { cancelAnimationFrame(s.current.raf); ro.disconnect(); };
-  }, [init, draw]);
+  }, [init, draw, userId]);
 
   return (
     <canvas

@@ -22,6 +22,10 @@ export interface DurableLiveSession {
   pausedTotalMs: number;
   subjectTag: string | null;
   breakMinutes: number;
+  /** Particle Painting slot pinned for this session. Optional: records
+   *  written before this field existed simply have none (recovered older
+   *  sessions fall back to the normal round-robin pick). */
+  paintingIndex?: number | null;
   /** When the mirror was written; lets a corrupt/old value be recognized. */
   savedAtMs: number;
 }
@@ -30,6 +34,14 @@ export type DurableSessionInput = Omit<DurableLiveSession, "savedAtMs">;
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+/** A usable painting slot, or null. The range is validated by the visual
+ *  itself (it owns the artwork list); this only rejects garbage types. */
+function normalizePaintingIndex(value: unknown): number | null {
+  if (!isFiniteNumber(value)) return null;
+  if (!Number.isInteger(value) || value < 0) return null;
+  return value;
 }
 
 export function writeDurableLiveSession(input: DurableSessionInput): void {
@@ -54,6 +66,7 @@ export function writeDurableLiveSession(input: DurableSessionInput): void {
         : 0,
       subjectTag: input.subjectTag ?? null,
       breakMinutes: clampBreakMinutes(input.breakMinutes || MIN_BREAK_MINUTES),
+      paintingIndex: normalizePaintingIndex(input.paintingIndex),
       savedAtMs: Date.now(),
     };
     window.localStorage.setItem(DURABLE_SESSION_KEY, JSON.stringify(value));
@@ -87,10 +100,41 @@ export function readDurableLiveSession(): DurableLiveSession | null {
           ? v.breakMinutes
           : MIN_BREAK_MINUTES,
       ),
+      // Absent in records written before this field existed.
+      paintingIndex: normalizePaintingIndex(v.paintingIndex),
       savedAtMs: isFiniteNumber(v.savedAtMs) ? v.savedAtMs : 0,
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Record which painting the running session is on, without touching the rest
+ * of the mirror (the caller may not know the session fields; FocusTimer keeps
+ * them fresh on start/pause/resume). A no-op when there is no mirror, when it
+ * belongs to another user, or when the slot is already the same.
+ */
+export function setDurablePaintingIndex(
+  userId: string,
+  paintingIndex: number,
+): void {
+  const slot = normalizePaintingIndex(paintingIndex);
+  if (typeof window === "undefined" || !userId || slot === null) return;
+  try {
+    const raw = window.localStorage.getItem(DURABLE_SESSION_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return;
+    const v = parsed as Record<string, unknown>;
+    if (v.userId !== userId) return;
+    if (normalizePaintingIndex(v.paintingIndex) === slot) return;
+    window.localStorage.setItem(
+      DURABLE_SESSION_KEY,
+      JSON.stringify({ ...v, paintingIndex: slot }),
+    );
+  } catch {
+    /* quota or corrupt mirror — recovery just re-picks, harmless */
   }
 }
 

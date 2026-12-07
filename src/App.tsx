@@ -12,6 +12,7 @@ import {
   SESSION_PAUSED_TOTAL_KEY,
   SESSION_START_KEY,
   SESSION_SUBJECT_KEY,
+  SESSION_PAINTING_KEY,
   clearLiveFocus,
   syncLiveFocus,
 } from "@/lib/localSession";
@@ -371,6 +372,14 @@ function AppContent() {
       );
       sessionStorage.setItem(SESSION_SUBJECT_KEY, durable.subjectTag ?? "");
       sessionStorage.setItem(SESSION_BREAK_KEY, String(durable.breakMinutes));
+      // Same artwork as before the app was killed (records written by an
+      // older build have no field → the visual picks from the sequence).
+      if (durable.paintingIndex !== null && durable.paintingIndex !== undefined) {
+        sessionStorage.setItem(
+          SESSION_PAINTING_KEY,
+          String(durable.paintingIndex),
+        );
+      }
       syncLiveFocus();
       breadcrumb("session", "recovered live session", {
         remainingSeconds: Math.round((endMs - now) / 1000),

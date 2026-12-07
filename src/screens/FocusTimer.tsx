@@ -67,11 +67,13 @@ import {
   SESSION_SUBJECT_KEY,
   SESSION_BREAK_KEY,
   SESSION_PHRASE_KEY,
+  SESSION_PAINTING_KEY,
   syncLiveFocus,
   clearLiveFocus,
 } from "@/lib/localSession";
 import {
   clearDurableLiveSession,
+  readDurableLiveSession,
   writeDurableLiveSession,
 } from "@/lib/durableSession";
 
@@ -160,6 +162,7 @@ export function clearSessionStorage() {
   sessionStorage.removeItem(SESSION_PAUSED_TOTAL_KEY);
   sessionStorage.removeItem(SESSION_SUBJECT_KEY);
   sessionStorage.removeItem(SESSION_BREAK_KEY);
+  sessionStorage.removeItem(SESSION_PAINTING_KEY);
 }
 
 class VisualErrorBoundary extends Component<
@@ -179,6 +182,21 @@ class VisualErrorBoundary extends Component<
 
   render() {
     return this.state.failed ? null : this.props.children;
+  }
+}
+
+/**
+ * The Particle Painting slot this session pinned, or null. The visual writes
+ * it when it mounts (per session, cleared on start); a non-numeric value is
+ * ignored so a junk key can never pin the wrong artwork.
+ */
+function readPinnedPainting(): number | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_PAINTING_KEY);
+    if (raw === null || !/^\d+$/.test(raw.trim())) return null;
+    return Number(raw);
+  } catch {
+    return null;
   }
 }
 
@@ -499,6 +517,9 @@ export default function FocusTimer({
       pausedTotalMs: s.pausedTotalMs,
       subjectTag: s.subjectTag,
       breakMinutes: s.breakMinutes,
+      // The artwork the visual pinned for this session (survives an OS kill).
+      // Falls back to the mirror's own value when no session is running yet.
+      paintingIndex: readPinnedPainting() ?? readDurableLiveSession()?.paintingIndex ?? null,
     });
   }, [session]);
 
@@ -621,6 +642,9 @@ export default function FocusTimer({
     // New session, new phrase: clear the cached pick so the garden draws a
     // fresh one (GardenVisual mounts after this, once phase becomes 'focus').
     sessionStorage.removeItem(SESSION_PHRASE_KEY);
+    // Same for Particle Painting: the pick is per session, so the visual
+    // (which mounts now) reserves the next painting and pins it again.
+    sessionStorage.removeItem(SESSION_PAINTING_KEY);
     setActiveDurationSeconds(totalFocusSeconds);
     setSecondsLeft(totalFocusSeconds);
     setVisualFallback(false);
