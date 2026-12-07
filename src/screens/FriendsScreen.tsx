@@ -624,15 +624,26 @@ export default function FriendsScreen({
 
   return (
     <div className="page-wrap pb-24">
-      <div className="page-kicker">Accountability circle</div>
-      <h2 className="page-title">Focus together</h2>
-      <p className="page-copy mb-7">
-        Quiet accountability with the people you trust. No feeds and no
-        performance theatre.
-      </p>
+      <div className="relative">
+        <div className="page-kicker">Accountability circle</div>
+        <h2 className="page-title">Focus together</h2>
+        <p className="page-copy mb-7">
+          Quiet accountability with the people you trust. No feeds and no
+          performance theatre.
+        </p>
+        {/* Replays the whole guided tour from step 1. */}
+        <button
+          type="button"
+          onClick={() => setTourOpen(true)}
+          className="absolute right-0 top-0 rounded-full border border-[#f6e3ba]/30 bg-[#f6e3ba]/[.07] px-3 py-1.5 text-[11px] font-extrabold text-[#f6e3ba] transition hover:border-[#f6e3ba]/60 hover:bg-[#f6e3ba]/15"
+        >
+          How it works
+        </button>
+      </div>
 
       {onOpenStudyTable && (
         <button
+          data-tour="open-table"
           onClick={openTableWithCharacterGate}
           className="group relative mb-8 block w-full overflow-hidden rounded-[1.8rem] border border-[#f6e3ba]/25 text-left shadow-[0_20px_80px_rgba(0,0,0,.5)] transition hover:border-[#f6e3ba]/50"
         >
@@ -1093,7 +1104,7 @@ export default function FriendsScreen({
       )}
 
       {/* One-time Circle tour: same coach-mark component as Compete. */}
-      {tourOpen && !seatSheetOpen && !removeTarget && (
+      {tourOpen && !seatSheetOpen && !removeTarget && !pickerOpen && (
         <CompeteTour
           onClose={dismissTour}
           steps={FRIENDS_TOUR_STEPS}
