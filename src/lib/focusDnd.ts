@@ -4,6 +4,8 @@ import { readFocusPrefs } from "./focusPrefs";
 interface FocusDndNative {
   isAccessGranted(): Promise<{ granted: boolean }>;
   openAccessSettings(): Promise<void>;
+  /** App-notification settings page. Missing on builds before this method. */
+  openNotificationSettings(): Promise<void>;
   enable(): Promise<{ changed: boolean; previous: number }>;
   restore(): Promise<void>;
   scheduleEnd(options: {
@@ -59,6 +61,23 @@ export async function openAccessSettings(): Promise<void> {
     await FocusDnd.openAccessSettings();
   } catch (e) {
     console.warn("Could not open notification policy settings", e);
+  }
+}
+
+/**
+ * Opens this app's notification settings page, the only place a permanently
+ * denied POST_NOTIFICATIONS can be re-enabled. Resolves false when this build
+ * of the native plugin predates the method; callers then keep the manual
+ * instructions visible.
+ */
+export async function openNotificationSettings(): Promise<boolean> {
+  if (!isSupported()) return false;
+  try {
+    await FocusDnd.openNotificationSettings();
+    return true;
+  } catch (e) {
+    console.warn("Could not open notification settings", e);
+    return false;
   }
 }
 

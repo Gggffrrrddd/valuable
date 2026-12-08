@@ -10,7 +10,9 @@ import {
 import {
   ensureSessionAlertChannel,
   cancelSessionEndAlert,
+  getNotificationPermission,
   requestSessionAlertPermission,
+  type NotificationPermission,
 } from "@/lib/focusAlerts";
 import { readFocusPrefs, setFocusAlert, setFocusDnd } from "@/lib/focusPrefs";
 
@@ -22,6 +24,32 @@ import { readFocusPrefs, setFocusAlert, setFocusDnd } from "@/lib/focusPrefs";
  * switch only stays on once the grant is actually there (re-checked every
  * time the app comes back to the foreground, which also covers revocation).
  */
+
+/**
+ * "The user is in the system DND screen right now, expecting the switch to
+ * come back on." Persisted because the WebView can be recreated while the
+ * Settings screen is in front of us, which used to lose the in-memory intent
+ * and leave the switch off with the permission already granted.
+ */
+const DND_PENDING_KEY = "valuable-dnd-pending";
+
+function readDndPending(): boolean {
+  try {
+    return window.localStorage.getItem(DND_PENDING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeDndPending(on: boolean): void {
+  try {
+    if (on) window.localStorage.setItem(DND_PENDING_KEY, "1");
+    else window.localStorage.removeItem(DND_PENDING_KEY);
+  } catch {
+    /* storage unavailable: the in-memory ref still covers this run */
+  }
+}
+
 export function Toggle({
   on,
   label,
@@ -61,9 +89,11 @@ export default function SettingsFocus() {
   const [dnd, setDnd] = useState(false);
   const [alert, setAlert] = useState(true);
   const [granted, setGranted] = useState(false);
+  const [notif, setNotif] = useState<NotificationPermission>("unknown");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const wantsDndRef = useRef(false);
+  const retryTimersRef = useRef<number[]>([]);
 
   const refresh = useCallback(async () => {
     if (!supported) return;
@@ -71,10 +101,14 @@ export default function SettingsFocus() {
     const ok = await isAccessGranted();
     setGranted(ok);
     setAlert(prefs.alert);
-    if (wantsDndRef.current) {
-      // Coming back from the system screen after tapping Allow.
+    setNotif(await getNotificationPermission());
+    if (wantsDndRef.current || readDndPending()) {
+      // Coming back from the system screen after tapping Allow. The marker is
+      // persisted, so this also works if the Activity was recreated while the
+      // Settings screen was in front.
       if (ok) {
         wantsDndRef.current = false;
+        writeDndPending(false);
         setFocusDnd(true);
         setDnd(true);
       } else {
@@ -97,14 +131,28 @@ export default function SettingsFocus() {
     void refresh();
     let disposed = false;
     let handle: { remove: () => Promise<void> } | undefined;
+    const clearRetries = () => {
+      retryTimersRef.current.forEach((id) => window.clearTimeout(id));
+      retryTimersRef.current = [];
+    };
     void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
-      if (isActive) void refresh();
+      if (!isActive) return;
+      void refresh();
+      // Android can report the grant a beat after we resume (Samsung is
+      // consistently late), so a single check right on resume was able to
+      // read "not granted" and leave the switch off. Re-check twice, then
+      // stop; refresh() is idempotent and cheap.
+      clearRetries();
+      retryTimersRef.current = [400, 1200].map((delay) =>
+        window.setTimeout(() => void refresh(), delay),
+      );
     }).then((listener) => {
       if (disposed) void listener.remove();
       else handle = listener;
     });
     return () => {
       disposed = true;
+      clearRetries();
       void handle?.remove();
     };
   }, [refresh, supported]);
@@ -116,6 +164,8 @@ export default function SettingsFocus() {
     if (!next) {
       setDnd(false);
       setFocusDnd(false);
+      wantsDndRef.current = false;
+      writeDndPending(false);
       void restoreAfterSession();
       return;
     }
@@ -128,6 +178,7 @@ export default function SettingsFocus() {
     }
     // Not granted yet: explain first, then the system screen.
     wantsDndRef.current = true;
+    writeDndPending(true);
     setSheetOpen(true);
   }
 
@@ -143,6 +194,7 @@ export default function SettingsFocus() {
 
   function cancelDnd() {
     wantsDndRef.current = false;
+    writeDndPending(false);
     setSheetOpen(false);
     setDnd(false);
   }
@@ -214,6 +266,14 @@ export default function SettingsFocus() {
           onChange={(next) => void chooseAlert(next)}
         />
       </div>
+
+      {notif === "denied" && (
+        <p className="mt-2 px-1 text-[10px] leading-4 text-amber-200/70">
+          Notifications are blocked for Valuable, so this alert and every
+          reminder stay silent even while switched on. Allow notifications in
+          Android Settings to fix it.
+        </p>
+      )}
 
       {sheetOpen && (
         <div

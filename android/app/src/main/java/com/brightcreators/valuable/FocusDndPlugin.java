@@ -333,6 +333,31 @@ public class FocusDndPlugin extends Plugin {
         }
     }
 
+    /**
+     * This app's own notification settings page. Needed because a denied
+     * POST_NOTIFICATIONS can never be re-prompted from the app: Android stops
+     * showing the dialog and the user has to re-enable it in Settings.
+     */
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            } else {
+                // Pre-O has no per-app notification page.
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not open notification settings", "SETTINGS_UNAVAILABLE");
+        }
+    }
+
     @PluginMethod
     public void enable(PluginCall call) {
         getActivity().runOnUiThread(() -> {

@@ -34,9 +34,22 @@ function isAndroid(): boolean {
   }
 }
 
-async function plugin() {
-  const mod = await import("@capacitor/local-notifications");
-  return mod.LocalNotifications;
+/**
+ * The plugin module, loaded on demand so the web/PWA build keeps it out of the
+ * main chunk.
+ *
+ * Returning `mod.LocalNotifications` directly from this function used to throw
+ * `"LocalNotifications.then()" is not implemented on android`: Capacitor hands
+ * back a proxy, and an `async` return value is passed through Promise.resolve,
+ * which touches `.then`. Every permission call therefore rejected, Android was
+ * never asked, and the Settings switches could not turn on. Callers must
+ * destructure the module instead of awaiting a proxy.
+ */
+type LocalNotificationsModule = typeof import("@capacitor/local-notifications");
+let pluginPromise: Promise<LocalNotificationsModule> | null = null;
+function plugin(): Promise<LocalNotificationsModule> {
+  pluginPromise ??= import("@capacitor/local-notifications");
+  return pluginPromise;
 }
 
 let legacyPurged = false;
@@ -50,7 +63,7 @@ async function purgeLegacyAlert(): Promise<void> {
   if (legacyPurged) return;
   legacyPurged = true;
   try {
-    const LocalNotifications = await plugin();
+    const { LocalNotifications } = await plugin();
     await LocalNotifications.cancel({
       notifications: [{ id: SESSION_ALERT_NOTIFICATION_ID }],
     });
@@ -69,23 +82,61 @@ export async function ensureSessionAlertChannel(): Promise<void> {
 }
 
 /**
+ * Real POST_NOTIFICATIONS state, as Android reports it.
+ *
+ * "denied" is terminal: once the permission has been denied, Android stops
+ * showing the dialog and every further request resolves to "denied" without
+ * any UI. The only way back is the system app-notification settings page, so
+ * callers must surface that path instead of silently retrying the request.
+ */
+export type NotificationPermission = "granted" | "prompt" | "denied" | "unknown";
+
+function toState(display: string | undefined): NotificationPermission {
+  if (display === "granted") return "granted";
+  if (display === "denied") return "denied";
+  if (display === "prompt" || display === "prompt-with-rationale") return "prompt";
+  return "unknown";
+}
+
+/** Read-only check: never shows a prompt, safe to call on every refresh. */
+export async function getNotificationPermission(): Promise<NotificationPermission> {
+  if (!isAndroid()) return "unknown";
+  try {
+    const { LocalNotifications } = await plugin();
+    const status = await LocalNotifications.checkPermissions();
+    return toState(status.display);
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Asks for POST_NOTIFICATIONS (dialog only the first time) and reports the
+ * resulting state, so the UI can tell "user just allowed" apart from "Android
+ * will not ask again".
+ */
+export async function requestNotificationPermission(): Promise<NotificationPermission> {
+  if (!isAndroid()) return "unknown";
+  try {
+    const { LocalNotifications } = await plugin();
+    let status = await LocalNotifications.checkPermissions();
+    if (status.display !== "granted") {
+      status = await LocalNotifications.requestPermissions();
+    }
+    return toState(status.display);
+  } catch (e) {
+    console.warn("Notification permission unavailable", e);
+    return "unknown";
+  }
+}
+
+/**
  * Asks for POST_NOTIFICATIONS the first time it is actually needed (the user
  * turns the toggle on, or a session starts with it on) — never on launch.
  * Returns false when denied or unavailable; callers just skip the alert.
  */
 export async function requestSessionAlertPermission(): Promise<boolean> {
-  if (!isAndroid()) return false;
-  try {
-    const LocalNotifications = await plugin();
-    let status = await LocalNotifications.checkPermissions();
-    if (status.display !== "granted") {
-      status = await LocalNotifications.requestPermissions();
-    }
-    return status.display === "granted";
-  } catch (e) {
-    console.warn("Session alert permission unavailable", e);
-    return false;
-  }
+  return (await requestNotificationPermission()) === "granted";
 }
 
 /** Drops the pending end alarm (and any legacy plugin alert). Safe when none. */

@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
+import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { BellRing, Clock3, Flame } from "lucide-react";
 import { Toggle } from "./SettingsFocus";
-import { requestSessionAlertPermission } from "@/lib/focusAlerts";
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  type NotificationPermission,
+} from "@/lib/focusAlerts";
+import { openNotificationSettings } from "@/lib/focusDnd";
 import {
   REMINDER_PREFS_EVENT,
   isValidReminderTime,
@@ -22,6 +28,11 @@ import { useAuth } from "@/lib/auth";
  * leaves the switch off and shows the settings hint. Reminders use their own
  * normal-priority channel, so Do Not Disturb during a focus session blocks
  * them.
+ *
+ * A denial is terminal at the OS level: Android stops showing the dialog and
+ * every later request resolves to "denied" with no UI, so the switch used to
+ * look broken. That state is now surfaced explicitly with a shortcut to the
+ * app's notification settings.
  */
 export default function SettingsReminders() {
   const { session } = useAuth();
@@ -30,65 +41,80 @@ export default function SettingsReminders() {
   const [daily, setDaily] = useState(false);
   const [streak, setStreak] = useState(false);
   const [time, setTime] = useState("19:00");
+  const [perm, setPerm] = useState<NotificationPermission>("unknown");
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(() => {
+  const refresh = useCallback(async () => {
     if (!userId) return;
     const prefs = readReminderPrefs(userId);
     setDaily(prefs.daily);
     setStreak(prefs.streak);
     setTime(prefs.dailyTime ?? defaultReminderTime(userId));
+    setPerm(await getNotificationPermission());
   }, [userId]);
 
   useEffect(() => {
     if (!native || !userId) return;
-    refresh();
-    const onPrefs = () => refresh();
+    void refresh();
+    const onPrefs = () => void refresh();
     window.addEventListener(REMINDER_PREFS_EVENT, onPrefs);
     return () => window.removeEventListener(REMINDER_PREFS_EVENT, onPrefs);
+  }, [native, refresh, userId]);
+
+  // Coming back from Android Settings must update the blocked banner without
+  // needing a reload.
+  useEffect(() => {
+    if (!native || !userId) return;
+    let disposed = false;
+    let handle: { remove: () => Promise<void> } | undefined;
+    void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) void refresh();
+    }).then((listener) => {
+      if (disposed) void listener.remove();
+      else handle = listener;
+    });
+    return () => {
+      disposed = true;
+      void handle?.remove();
+    };
   }, [native, refresh, userId]);
 
   if (!native || !userId) return null;
   const uid = userId;
 
+  /**
+   * True only when the OS permission is really granted. Leaves the switch
+   * untouched otherwise, so it no longer flips on and snaps back.
+   */
   async function ensurePermission(): Promise<boolean> {
     setBusy(true);
     try {
-      const granted = await requestSessionAlertPermission();
-      if (!granted) {
+      const state = await requestNotificationPermission();
+      setPerm(state);
+      if (state === "granted") {
+        setHint(null);
+        return true;
+      }
+      if (state !== "denied") {
         setHint(
           "Notifications are off for Valuable. Turn them on in Android Settings, then try again.",
         );
-        return false;
       }
-      setHint(null);
-      return true;
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
   async function chooseDaily(next: boolean) {
-    if (next) {
-      setDaily(true);
-      if (!(await ensurePermission())) {
-        setDaily(false);
-        return;
-      }
-    }
+    if (next && !(await ensurePermission())) return;
     setDaily(next);
     setReminderDaily(uid, next);
   }
 
   async function chooseStreak(next: boolean) {
-    if (next) {
-      setStreak(true);
-      if (!(await ensurePermission())) {
-        setStreak(false);
-        return;
-      }
-    }
+    if (next && !(await ensurePermission())) return;
     setStreak(next);
     setReminderStreak(uid, next);
   }
@@ -168,6 +194,23 @@ export default function SettingsReminders() {
           onChange={(next) => void chooseStreak(next)}
         />
       </div>
+
+      {perm === "denied" && (
+        <div className="mt-3 rounded-xl bg-amber-300/10 px-3 py-3">
+          <p className="text-[11px] leading-5 text-amber-200/80">
+            Notifications are blocked for Valuable. Android will not show the
+            permission prompt again, so the switches stay off until you allow
+            them in Settings.
+          </p>
+          <button
+            type="button"
+            onClick={() => void openNotificationSettings()}
+            className="mt-2 h-9 rounded-xl bg-amber-300/20 px-3 text-[11px] font-bold text-amber-100 transition hover:bg-amber-300/30"
+          >
+            Open notification settings
+          </button>
+        </div>
+      )}
 
       {hint && (
         <p className="mt-3 rounded-xl bg-amber-300/10 px-3 py-2 text-[11px] leading-5 text-amber-200/80">
