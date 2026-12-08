@@ -47,6 +47,7 @@ import { setSessionPaused, stopAndReset } from "@/lib/studyMusicEngine";
 import {
   cancelEnd,
   enableForSession,
+  postSessionEndAlertNow,
   restoreAfterSession,
   scheduleEnd,
 } from "@/lib/focusDnd";
@@ -599,6 +600,10 @@ export default function FocusTimer({
         if (!s) return;
         setSecondsLeft(Math.ceil(s.remainingMs / 1000));
         if (s.remainingMs <= 0) {
+          // The alarm scheduled for this end time is cancelled by the phase
+          // effect below as soon as we move to "completing", so the receiver
+          // never runs while the app is in front. Post the same alert here.
+          void postSessionEndAlertNow();
           completeSession();
         }
       }, 1000);
