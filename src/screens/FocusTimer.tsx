@@ -1327,8 +1327,8 @@ export default function FocusTimer({
           (customFocus < MIN_FOCUS_MINUTES ||
             customBreak < MIN_BREAK_MINUTES) && (
             <p className="-mt-3 mb-4 px-1 text-xs text-amber-300/80">
-              Minimum focus time is {MIN_FOCUS_MINUTES} minutes · minimum break
-              time is {MIN_BREAK_MINUTES} minutes.
+              Minimum focus time is {MIN_FOCUS_MINUTES} min · minimum break
+              time is {MIN_BREAK_MINUTES} min.
             </p>
           )}
 
