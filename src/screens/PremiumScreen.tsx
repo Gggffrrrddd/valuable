@@ -41,6 +41,7 @@ export default function PremiumScreen({ onBack }: PremiumScreenProps) {
   const content = config.content;
   const product = content.products[period];
   const purchaseEnabled = config.flags.purchase_enabled;
+  const restoreEnabled = purchaseEnabled && config.flags.premium_locks;
   const showPremiumMarks = config.flags.premium_locks && !entitlement.isPremium;
   const savings = useMemo(() => {
     const m = content.products.monthly.amount_minor;
@@ -66,6 +67,7 @@ export default function PremiumScreen({ onBack }: PremiumScreenProps) {
   }
 
   async function handleRestore() {
+    if (!restoreEnabled) return;
     setMessage(null);
     const result = await billing.restore();
     if (result.active) {
@@ -404,7 +406,11 @@ export default function PremiumScreen({ onBack }: PremiumScreenProps) {
           <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[10px] text-stone-600">
             <button
               type="button"
-              onClick={handleRestore}
+              onClick={() => {
+                if (!restoreEnabled) return;
+                void handleRestore();
+              }}
+              aria-disabled={restoreEnabled ? undefined : true}
               className="hover:text-stone-300"
             >
               Restore purchases
