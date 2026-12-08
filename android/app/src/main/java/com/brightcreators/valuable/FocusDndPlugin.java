@@ -422,25 +422,6 @@ public class FocusDndPlugin extends Plugin {
     }
 
     /**
-     * Posts the session-end alert right now. Used when the timer completes in
-     * the foreground: the phase effect cancels the pending alarm at that very
-     * moment, so the receiver would never run and the alert would be silent.
-     * Same channel and notification id as the alarm, so it replaces rather
-     * than duplicates. Never rejects.
-     */
-    @PluginMethod
-    public void postEnd(PluginCall call) {
-        try {
-            String title = call.getString("title", DEFAULT_TITLE);
-            String body = call.getString("body", DEFAULT_BODY);
-            postSessionEndNotification(getContext(), title, body);
-        } catch (Exception e) {
-            // Notifications blocked or OEM quirk: no alert, no crash.
-        }
-        call.resolve();
-    }
-
-    /**
      * Arms the single end-of-session alarm. Never rejects: the JS layer treats
      * this as best effort and the in-app completion path still runs.
      */

@@ -15,8 +15,6 @@ interface FocusDndNative {
     notify: boolean;
   }): Promise<{ scheduled: boolean }>;
   cancelEnd(): Promise<void>;
-  /** Posts the end-of-session alert immediately. Missing on older builds. */
-  postEnd(options: { title: string; body: string }): Promise<void>;
 }
 
 /** Custom Android plugin: android/app/.../FocusDndPlugin.java */
@@ -155,30 +153,5 @@ export async function cancelEnd(): Promise<void> {
     await FocusDnd.cancelEnd();
   } catch {
     /* nothing armed, or the plugin is unavailable */
-  }
-}
-
-/**
- * Posts the end-of-session notification right now, on the same
- * USAGE_ALARM channel the scheduled alarm uses.
- *
- * Why this exists: when the session ends while the app is in the foreground,
- * the phase effect cancels the pending native alarm at the same instant, so
- * the receiver never runs and the user hears nothing. Completing the timer
- * in-app now posts the alert itself. The Android notification id is the same
- * (4201), so a native alarm that already fired is simply replaced, never
- * duplicated. Respects the alert toggle and is a no-op off Android.
- */
-export async function postSessionEndAlertNow(): Promise<void> {
-  if (!isSupported()) return;
-  if (!readFocusPrefs().alert) return;
-  try {
-    await FocusDnd.postEnd({
-      title: SESSION_END_ALERT_TITLE,
-      body: SESSION_END_ALERT_BODY,
-    });
-  } catch (e) {
-    // Older native build without postEnd, or notifications blocked.
-    console.warn("Session end alert not posted", e);
   }
 }

@@ -1,5 +1,6 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import { TIMER_PRESETS, SUBJECT_PRESETS, type TimerPreset } from "@/types";
 import {
   Play,
@@ -47,7 +48,6 @@ import { setSessionPaused, stopAndReset } from "@/lib/studyMusicEngine";
 import {
   cancelEnd,
   enableForSession,
-  postSessionEndAlertNow,
   restoreAfterSession,
   scheduleEnd,
 } from "@/lib/focusDnd";
@@ -286,30 +286,77 @@ export default function FocusTimer({
     else setSessionPaused(phase === "paused");
   }, [phase]);
 
-  // Native-only: Do Not Disturb follows the session, and exactly one
-  // end-of-session alarm tracks the same end time. Every non-focus phase
-  // (paused, completing, config) restores DND and drops the alert, so pause,
-  // finish, quit and a reload all land here; unmount covers leaving the
-  // session screen, and the native alarm covers the WebView being killed.
+  // Native-only: Do Not Disturb follows the session, and the end-of-session
+  // alarm is armed only while the app is NOT in front. Foreground completion is
+  // silent (the user is watching the timer); background, recents and the lock
+  // screen need the native alarm because the WebView can be frozen or killed.
   const wasFocusRef = useRef(false);
+  const phaseRef = useRef<Phase>(phase);
+  const appActiveRef = useRef(true);
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  // Tracks whether the app is in front. Backgrounding re-arms the alarm;
+  // returning to the app drops it again, so the timer completes silently.
+  useEffect(() => {
+    let cancelled = false;
+    let handle: { remove: () => void } | null = null;
+    const syncAlarm = (active: boolean) => {
+      appActiveRef.current = active;
+      if (phaseRef.current !== "focus") return;
+      const s = readStoredSession();
+      if (!s) return;
+      const endsAtMs = s.startMs + s.durationMs + s.pausedTotalMs;
+      if (active) {
+        void cancelSessionEndAlert();
+        void cancelEnd();
+      } else {
+        void scheduleSessionEndAlert(endsAtMs);
+        void scheduleEnd({ atMs: endsAtMs });
+      }
+    };
+    void (async () => {
+      try {
+        const state = await CapacitorApp.getState();
+        if (!cancelled) syncAlarm(state.isActive);
+        const h = await CapacitorApp.addListener("appStateChange", (state) =>
+          syncAlarm(state.isActive),
+        );
+        if (cancelled) void h.remove();
+        else handle = h;
+      } catch {
+        // Plugin unavailable (plain web): stay "in front", so no alarm is armed.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      void handle?.remove();
+    };
+  }, []);
+
   useEffect(() => {
     if (phase === "focus") {
       wasFocusRef.current = true;
       void enableForSession();
+      // Arm the native end alarm only when the app is already in the
+      // background; in front, the timer itself finishes the session.
       const s = readStoredSession();
-      if (s) {
+      if (s && !appActiveRef.current) {
         const endsAtMs = s.startMs + s.durationMs + s.pausedTotalMs;
         void scheduleSessionEndAlert(endsAtMs);
-        // Belt and braces: the same end time is armed natively too, so the DND
-        // restore and the alert happen even if the WebView is frozen or killed.
         void scheduleEnd({ atMs: endsAtMs });
       }
     } else {
       void restoreAfterSession();
-      void cancelSessionEndAlert();
-      // Every non-focus phase drops the native alarm as well (paused,
-      // completing, config, quit); resuming re-arms it via the branch above.
-      void cancelEnd();
+      // A session that ends while the app is in the background must still be
+      // announced: keep the native alarm so the receiver fires. Everything
+      // else (pause, quit, foreground finish) drops it.
+      const endsInBackground = phase === "completing" && !appActiveRef.current;
+      if (!endsInBackground) {
+        void cancelSessionEndAlert();
+        void cancelEnd();
+      }
     }
   }, [phase]);
 
@@ -600,10 +647,9 @@ export default function FocusTimer({
         if (!s) return;
         setSecondsLeft(Math.ceil(s.remainingMs / 1000));
         if (s.remainingMs <= 0) {
-          // The alarm scheduled for this end time is cancelled by the phase
-          // effect below as soon as we move to "completing", so the receiver
-          // never runs while the app is in front. Post the same alert here.
-          void postSessionEndAlertNow();
+          // The in-app completion stays silent: if the user is watching the
+          // timer, no alert is wanted. When the app is not in front, the
+          // native end alarm (armed on backgrounding) delivered the alert.
           completeSession();
         }
       }, 1000);
