@@ -7,7 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { supabase, supabaseConfigured } from "./supabase";
+import {
+  guardWebSignOut,
+  supabase,
+  supabaseConfigured,
+} from "./supabase";
 import {
   continueWithGoogle as startGoogleOAuth,
   signOutNativeGoogle,
@@ -87,6 +91,25 @@ function cleanAuthUrl() {
   }
 }
 
+/**
+ * Web only: true while a sign-in the user just started (email/password, code)
+ * is producing its session. The storage-recovery guard in ./supabase reads it
+ * to tell a real sign-in from a session that was silently picked back up. It is
+ * never set on native, so the Android behaviour is unchanged.
+ */
+let pendingUserSignIn = false;
+
+function withUserSignIn<T>(run: () => Promise<T>): Promise<T> {
+  const capacitor = (
+    globalThis as unknown as { Capacitor?: unknown }
+  ).Capacitor;
+  if (typeof window !== "undefined" && capacitor) return run();
+  pendingUserSignIn = true;
+  return run().finally(() => {
+    pendingUserSignIn = false;
+  });
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -142,6 +165,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(false);
       }
     });
+
+    // Drops any session that a storage/URL recovery pass brought back after a
+    // sign-out, so a signed-out tab cannot sign itself back in.
+    guardWebSignOut(supabase.auth, () => pendingUserSignIn);
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, sess) => {
       if (!mounted) return;
@@ -224,7 +251,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session?.user.id]);
 
   async function continueWithGoogle(): Promise<AuthResult> {
-    const result = await startGoogleOAuth();
+    // The web path leaves the page for Google; on return the redirect itself
+    // creates the session. Marked so that is not mistaken for a recovery.
+    const result = await withUserSignIn(() => startGoogleOAuth());
     return { error: result.error };
   }
 
@@ -236,11 +265,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!supabaseConfigured) return { error: NOT_CONFIGURED_MESSAGE };
     let result: Awaited<ReturnType<typeof supabase.auth.signUp>>;
     try {
-      result = await supabase.auth.signUp({
-        email,
-        password,
-        options: { data: { display_name: displayName } },
-      });
+      result = await withUserSignIn(() =>
+        supabase.auth.signUp({
+          email,
+          password,
+          options: { data: { display_name: displayName } },
+        }),
+      );
     } catch (error) {
       return {
         error: deliveryErrorMsg(error),
@@ -272,10 +303,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function signIn(email: string, password: string): Promise<AuthResult> {
     if (!supabaseConfigured) return { error: NOT_CONFIGURED_MESSAGE };
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    const { data, error } = await withUserSignIn(() =>
+      supabase.auth.signInWithPassword({
+        email,
+        password,
+      }),
+    );
     if (error) {
       const message = error.message.toLowerCase();
       if (message.includes("email not confirmed")) {
@@ -298,11 +331,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     email: string,
     token: string,
   ): Promise<AuthResult> {
-    const { data, error } = await supabase.auth.verifyOtp({
-      email,
-      token: token.trim(),
-      type: "signup",
-    });
+    const { data, error } = await withUserSignIn(() =>
+      supabase.auth.verifyOtp({
+        email,
+        token: token.trim(),
+        type: "signup",
+      }),
+    );
     if (error) return { error: deliveryErrorMsg(error) };
     if (data.session?.user) await loadProfile(data.session.user.id);
     return { error: null };
@@ -351,11 +386,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Set this before verifyOtp so the app does not jump to the main screen
     // when the recovery session arrives.
     setPasswordRecovery(true);
-    const { data, error } = await supabase.auth.verifyOtp({
-      email,
-      token: token.trim(),
-      type: "recovery",
-    });
+    const { data, error } = await withUserSignIn(() =>
+      supabase.auth.verifyOtp({
+        email,
+        token: token.trim(),
+        type: "recovery",
+      }),
+    );
     if (error) {
       setPasswordRecovery(false);
       return { error: deliveryErrorMsg(error) };
