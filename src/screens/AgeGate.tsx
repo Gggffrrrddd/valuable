@@ -1,15 +1,17 @@
 import { useState } from "react";
 import { CalendarDays, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { supabase } from "@/lib/supabase";
 import { MIN_AGE_YEARS, ageBandFor } from "@/types";
 
 /**
  * One-time age gate shown right after the first sign-in (and to any older
  * account that predates it). Asks only the year of birth, stores it on the
- * profile and, for under-13 users, blocks the app instead of continuing.
+ * profile and, for under-13 users, blocks the app and deletes the account that
+ * signup already created instead of keeping any of their data.
  */
 export default function AgeGate() {
-  const { signOut, saveBirthYear } = useAuth();
+  const { session, signOut, saveBirthYear } = useAuth();
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState("");
   const [saving, setSaving] = useState(false);
@@ -26,14 +28,55 @@ export default function AgeGate() {
     if (!valid || saving) return;
     setError(null);
     if (ageBandFor(parsed) === "under13") {
-      // Nothing is written: the account simply stops here.
+      // The account already exists when the gate is answered: signup created
+      // the auth user and the trigger created a profile. Block the screen, then
+      // remove that account. The year of birth is never written.
       setBlocked(true);
+      void deleteUnder13Account();
       return;
     }
     setSaving(true);
     const { error: saveError } = await saveBirthYear(parsed);
     setSaving(false);
     if (saveError) setError(saveError);
+  }
+
+  /**
+   * Removes the account of a user who reported being under 13.
+   *
+   * 1. Best effort: mark the profile `age_band = 'under13'` first, so even if
+   *    the delete call fails the existing daily prune job can still find it.
+   * 2. Delete the caller's own account with the same `delete-account` Edge
+   *    Function Settings uses. It takes the user from the JWT (never a client
+   *    supplied id), removes the user's dream images and deletes the auth
+   *    user; the profile and every row keyed to it cascade.
+   * 3. Sign out either way, which also drops the local cache, so no stale
+   *    session or profile is left behind.
+   *
+   * Delete failures are logged only: the blocked screen must stay the same and
+   * never surface an error the user cannot act on.
+   */
+  async function deleteUnder13Account() {
+    const userId = session?.user.id;
+    if (userId) {
+      try {
+        await supabase
+          .from("profiles")
+          .update({ age_band: "under13" })
+          .eq("id", userId);
+      } catch {
+        /* best effort: the delete call below is the real cleanup */
+      }
+    }
+    try {
+      const { error } = await supabase.functions.invoke("delete-account", {
+        body: { confirm: "DELETE" },
+      });
+      if (error) console.warn("Under-13 account deletion failed:", error);
+    } catch (e) {
+      console.warn("Under-13 account deletion failed:", e);
+    }
+    await signOut();
   }
 
   if (blocked) {
