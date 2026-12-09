@@ -2111,32 +2111,6 @@ button .butterfly-constellation {
 }
 
 /* --------------------------------------------------------------------------
-   Full-bleed visual row (tree + particle painting, mobile stage only).
-   The row carries the desktop padding that centers the clock on tall
-   screens (pt-24 pb-36), but its visual zone is an absolutely positioned
-   icb-sized box: the bottom/top padding put a flat band under the scene
-   where the music + "see your friends" buttons sit. Zeroing the row's
-   inset padding and handing the same clock padding to the visual box lets
-   the scene reach the real stage edges while containing blocks, landscape
-   stacking and the clock box stay byte-identical. Jar/hourglass/blade/
-   butterfly never get this class (FocusTimer adds it for tree + painting).
-   -------------------------------------------------------------------------- */
-@media (max-width: 1023.5px) {
-  .bv-focus-layout {
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
-  }
-  .bv-focus-layout > div:first-child > div {
-    padding-top: 6rem !important;
-    padding-bottom: 9rem !important;
-  }
-  /* Painting: keep the crop landing on the easel, not a centered canvas. */
-  .bd-sim .bv-focus-layout > div:first-child > div {
-    background-position: 15% 75%;
-  }
-}
-
-/* --------------------------------------------------------------------------
    Discipline tracker — glass day cells
    -------------------------------------------------------------------------- */
 .tracker-day {

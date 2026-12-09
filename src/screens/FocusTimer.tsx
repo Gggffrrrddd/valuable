@@ -1056,12 +1056,8 @@ export default function FocusTimer({
         )}
 
         {/* Premium split-layout: hourglass left/center, flip-clock right (solar-system takes the full stage, no FlipClock) */}
-        {/* Tree + painting get the shared full-bleed row class: their visual
-            zone is an absolutely positioned icb box, so the row's pt-24/pb-36
-            was leaving a flat band under the scene. Every other theme keeps
-            its untouched class list. */}
         <div
-          className={`relative z-10 flex h-full w-full flex-col items-center justify-center px-6 pb-36 pt-24 lg:flex-row lg:items-center lg:justify-center lg:pb-20 lg:pt-16 ${visualTheme === "hourglass" ? "hg-row" : ""} ${visualTheme === "tree" ? "tree-focus-layout" : ""} ${visualTheme === "jar" ? "jar-focus-layout jr-classic-row" : ""} ${visualTheme === "blade" ? "blade-focus-layout" : ""} ${visualTheme === "butterfly" ? "butterfly-focus-layout" : ""} ${visualTheme === "tree" || visualTheme === "blade" ? "bv-focus-layout" : ""}`}
+          className={`relative z-10 flex h-full w-full flex-col items-center justify-center px-6 pb-36 pt-24 lg:flex-row lg:items-center lg:justify-center lg:pb-20 lg:pt-16 ${visualTheme === "hourglass" ? "hg-row" : ""} ${visualTheme === "tree" ? "tree-focus-layout" : ""} ${visualTheme === "jar" ? "jar-focus-layout jr-classic-row" : ""} ${visualTheme === "blade" ? "blade-focus-layout" : ""} ${visualTheme === "butterfly" ? "butterfly-focus-layout" : ""}`}
         >
           {/* Left / center zone: hourglass visual. Solar System is always
               full-bleed (absolute inset-0) on every breakpoint — the clock
