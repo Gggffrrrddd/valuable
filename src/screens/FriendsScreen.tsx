@@ -939,22 +939,29 @@ export default function FriendsScreen({
                       : "bg-slate-900 border-slate-800"
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-white text-sm font-medium truncate">
-                      {f.profile.display_name}
-                    </span>
-                    {isTopStreak && (
-                      <span className="shrink-0 rounded-full bg-orange-400/15 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wider text-orange-300">
-                        Top streak
-                      </span>
-                    )}
-                    {isTopToday && (
-                      <span className="shrink-0 rounded-full bg-[#f6e3ba]/15 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wider text-[#f6e3ba]">
-                        Today&apos;s best
-                      </span>
-                    )}
+                <div className="min-w-0 flex-1">
+                  {/* The name gets its own row: badges used to sit beside it in
+                      a flex row, so on a 320-430px phone the shrinking span hit
+                      "..." while the badge kept its full width. Now the name
+                      may wrap to two lines on its own, and the badges flow
+                      underneath — ellipsis only past that. */}
+                  <div className="overflow-hidden break-words text-sm font-medium leading-5 text-white [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]">
+                    {f.profile.display_name}
                   </div>
+                  {(isTopStreak || isTopToday) && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      {isTopStreak && (
+                        <span className="rounded-full bg-orange-400/15 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wider text-orange-300">
+                          Top streak
+                        </span>
+                      )}
+                      {isTopToday && (
+                        <span className="rounded-full bg-[#f6e3ba]/15 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wider text-[#f6e3ba]">
+                          Today&apos;s best
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="text-xs text-slate-500">
                     {f.profile.friend_code}
                   </div>

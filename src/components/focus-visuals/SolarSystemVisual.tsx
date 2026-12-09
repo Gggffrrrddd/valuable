@@ -1,4 +1,4 @@
-﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import {
   AdditiveBlending,
@@ -156,7 +156,7 @@ const STAR_RIGHT = new Vector3(1, 0, 0);
 const STAR_UP = new Vector3().crossVectors(STAR_RIGHT, STAR_FORWARD).normalize();
 
 /** Sparse cold background starfield, always on (ambient backdrop, not progress-gated). */
-function BackgroundStars({ reducedMotion }: { reducedMotion: boolean }) {
+function BackgroundStars({ reducedMotionRef }: { reducedMotionRef: React.MutableRefObject<boolean> }) {
   const stars = useMemo((): SurfacePoint[] => {
     const target = 100;
     const ranks = Array.from({ length: target }, (_, i) => i);
@@ -223,7 +223,7 @@ function BackgroundStars({ reducedMotion }: { reducedMotion: boolean }) {
       color="#d4e6ff" // icy bluish-white
       accentColor="#ffffff" // pure white twinkle flash
       size={0.75}
-      staticMode={reducedMotion}
+      staticMode={reducedMotionRef.current}
       opacity={0.85}
     />
   );
@@ -286,14 +286,14 @@ function Sun({
   map,
   progressRef,
   activeRef,
-  reducedMotion,
+  reducedMotionRef,
   glowCool,
   glowHot,
 }: {
   map: Texture;
   progressRef: React.MutableRefObject<number>;
   activeRef: React.MutableRefObject<boolean>;
-  reducedMotion: boolean;
+  reducedMotionRef: React.MutableRefObject<boolean>;
   glowCool: Texture;
   glowHot: Texture;
 }) {
@@ -309,6 +309,7 @@ function Sun({
 
   useFrame((_state, delta) => {
     const p = progressRef.current;
+    const reducedMotion = reducedMotionRef.current;
     if (!reducedMotion) {
       if (p >= IGNITION_AT && prevP.current < IGNITION_AT && flashArmed.current) {
         flashT.current = 0;
@@ -596,7 +597,7 @@ function Planet({
   textures,
   progressRef,
   activeRef,
-  reducedMotion,
+  reducedMotionRef,
 }: {
   cfg: PlanetCfg;
   index: number;
@@ -611,7 +612,7 @@ function Planet({
   };
   progressRef: React.MutableRefObject<number>;
   activeRef: React.MutableRefObject<boolean>;
-  reducedMotion: boolean;
+  reducedMotionRef: React.MutableRefObject<boolean>;
 }) {
   const posRef = useRef<Group>(null);
   const scaleRef = useRef<Group>(null);
@@ -659,6 +660,7 @@ function Planet({
   );
 
   useFrame((_state, delta) => {
+    const reducedMotion = reducedMotionRef.current;
     const p = progressRef.current;
     const reveal = smoothstep(revealAt[0], revealAt[1], p);
     opacityRef.current = reveal;
@@ -764,6 +766,17 @@ interface SolarSizeShare {
   onFirstGoodFrame: (() => void) | null;
 }
 
+/* R3F renders on its own only while no component claims the render loop;
+   SolarRenderGate claims it (priority 1), so this keeps the two from both
+   painting the same frame. */
+function CanvasAutoRenderOff() {
+  const setFrameloop = useThree((s) => s.setFrameloop);
+  useLayoutEffect(() => {
+    setFrameloop('never');
+  }, [setFrameloop]);
+  return null;
+}
+
 /* PART 2 safety net (locked mobile context only): takes over R3F's frame
    render at priority 1 and SKIPS frames whose camera aspect or backing
    buffer don't match the forced landscape size. A dropped frame is
@@ -802,6 +815,12 @@ function SolarRenderGate({ shareRef }: { shareRef: { current: SolarSizeShare } }
 
 export default function SolarSystemVisual({ progress, running = false, depth = 0.5 }: FocusVisualProps & { depth?: number }) {
   const reducedMotion = useReducedMotion();
+  // While the media query is still being read (first paint) the hook reports
+  // false; flipping it a tick later used to change a Canvas dependency and
+  // rebuild the whole scene. The rows inside the Canvas now read this ref and
+  // restyle in place when the setting actually changes.
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const value = clamp01(progress);
   const complete = value >= 1;
   // Reduced-motion users skip the formation entirely: settled system only.
@@ -890,6 +909,12 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
+
+  // The scene no longer re-keys on a reduced-motion change: settle the system
+  // in place (outer planets catch up progressively, static star twinkle).
+  useEffect(() => {
+    progressRef.current = reducedMotion ? 1 : value;
+  }, [reducedMotion, value]);
 
   // Resize/orientation re-force (covers RO refires that don't re-render
   // the parent) + gate-confirmed cover lift wiring.
@@ -1073,6 +1098,13 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
         style={{ position: 'absolute', inset: 0 }}
       >
         <SolarSizeBridge apiRef={sizeApiRef} />
+        {/*
+          The render gate owns the render and may SKIP frames, so R3F's default
+          auto-render must be switched off or the skipped frame would still be
+          painted — a one-frame dropout every time the aspect check hiccuped,
+          which reads as the scene flickering.
+        */}
+        <CanvasAutoRenderOff />
         <SolarRenderGate shareRef={sizeShareRef} />
         <ambientLight intensity={0.38} color="#8fa8d8" />
         {galaxyWhirlpoolTex && galaxyAndromedaTex ? (
@@ -1083,14 +1115,14 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
             center={SOLAR_GAL_CENTER}
           />
         ) : null}
-        <BackgroundStars reducedMotion={reducedMotion} />
+        <BackgroundStars reducedMotionRef={reducedMotionRef} />
         {ready && sunTex ? (
           <>
             <Sun
               map={sunTex}
               progressRef={progressRef}
               activeRef={activeRef}
-              reducedMotion={reducedMotion}
+              reducedMotionRef={reducedMotionRef}
               glowCool={glowCool}
               glowHot={glowHot}
             />
@@ -1113,7 +1145,7 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
                   }}
                   progressRef={progressRef}
                   activeRef={activeRef}
-                  reducedMotion={reducedMotion}
+                  reducedMotionRef={reducedMotionRef}
                 />
               );
             })}
@@ -1128,7 +1160,7 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
     sunTex, mercuryTex, venusTex, earthDayTex, earthNightTex, earthCloudsTex,
     earthNormalTex, earthSpecTex, marsTex, jupiterTex, saturnTex, ringTex,
     uranusTex, neptuneTex, galaxyWhirlpoolTex, galaxyAndromedaTex,
-    ready, loop, camK, reducedMotion, glowCool, glowHot, lowQ,
+    ready, loop, camK, glowCool, glowHot, lowQ,
   ]);
 
   return (

@@ -265,30 +265,60 @@ export default function TableScene3D({
     return seats;
   }, [self, friends]);
 
-  const presentSeats = occupancy.filter((seat) => seat.occupant.status !== 'offline');
-  const absentFriendSeats = occupancy.filter(
-    (seat) => seat.index > 0 && seat.occupant.status === 'offline',
+  // Presence polls hand over a brand-new occupants array every tick, and the
+  // seat lists below are rebuilt from it. Keyed on a signature rather than the
+  // array identity, so an unchanged table keeps the SAME transform arrays:
+  // otherwise every poll re-keyed the characters/books/chairs props, cloned
+  // them again and dropped props the moment a friend went offline — a visible
+  // blink at the poll cadence even when nothing had actually changed.
+  const seatSignature = occupancy
+    .map((seat) => `${seat.index}:${seat.occupant.id}:${seat.occupant.status}:${seat.occupant.avatarCharacter ?? ''}`)
+    .join('|');
+
+  const seats = useMemo(
+    () => ({
+      present: occupancy.filter((seat) => seat.occupant.status !== 'offline'),
+        absentFriends: occupancy.filter(
+          (seat) => seat.index > 0 && seat.occupant.status === 'offline',
+        ),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seatSignature],
   );
+  const presentSeats = seats.present;
+  const absentFriendSeats = seats.absentFriends;
 
   const pick = <T,>(items: (T | undefined)[]): T[] =>
     items.filter((item): item is T => item !== undefined);
 
   // One character model per PRESENT seat, using that seat's transform for the
-  // occupant's chosen character. Absent seats contribute nothing.
-  const boySeatTransforms = charactersVisible
-    ? pick(
-        presentSeats
-          .filter((seat) => resolveAvatarCharacter(seat.occupant.avatarCharacter) === 'boy')
-          .map((seat) => characterTransforms?.[seat.index]),
-      )
-    : [];
-  const girlSeatTransforms = charactersVisible
-    ? pick(
-        presentSeats
-          .filter((seat) => resolveAvatarCharacter(seat.occupant.avatarCharacter) === 'girl')
-          .map((seat) => girlTransforms?.[seat.index]),
-      )
-    : [];
+  // occupant's chosen character. Absent seats contribute nothing. Memoized on
+  // the seat signature so a poll that changes nothing keeps the same arrays.
+  const boySeatTransforms = useMemo(
+    () =>
+      charactersVisible
+        ? pick(
+            presentSeats
+              .filter((seat) => resolveAvatarCharacter(seat.occupant.avatarCharacter) === 'boy')
+              .map((seat) => characterTransforms?.[seat.index]),
+          )
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seatSignature, charactersVisible, characterTransforms],
+  );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const girlSeatTransforms = useMemo(
+    () =>
+      charactersVisible
+        ? pick(
+            presentSeats
+              .filter((seat) => resolveAvatarCharacter(seat.occupant.avatarCharacter) === 'girl')
+              .map((seat) => girlTransforms?.[seat.index]),
+          )
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seatSignature, charactersVisible, girlTransforms],
+  );
 
   // Your own seat (index 0) is the active study view: open book whenever you
   // are present and not paused. Friends keep the timer rule — only an active
@@ -297,22 +327,34 @@ export default function TableScene3D({
     seat.occupant.status === 'focusing' ||
     (seat.index === 0 && seat.occupant.status === 'online-idle');
 
-  const openBookSeats = pick(
-    presentSeats.filter(hasOpenBook).map((seat) => openBookTransforms?.[seat.index]),
+  const openBookSeats = useMemo(
+    () =>
+      pick(presentSeats.filter(hasOpenBook).map((seat) => openBookTransforms?.[seat.index])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seatSignature, openBookTransforms],
   );
-  const closedBookSeats = booksVisible
-    ? pick(
-        presentSeats
-          .filter((seat) => !hasOpenBook(seat))
-          .map((seat) => bookTransforms?.[seat.index]),
-      )
-    : [];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const closedBookSeats = useMemo(
+    () =>
+      booksVisible
+        ? pick(
+            presentSeats
+              .filter((seat) => !hasOpenBook(seat))
+              .map((seat) => bookTransforms?.[seat.index]),
+          )
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seatSignature, booksVisible, bookTransforms],
+  );
 
   // Only assigned friend seats that are offline show an empty chair. Unassigned
   // seats stay hidden exactly as before, so a full table looks unchanged.
-  const emptyChairSeats = chairsVisible
-    ? pick(absentFriendSeats.map((seat) => chairs[seat.index]))
-    : [];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const emptyChairSeats = useMemo(
+    () => (chairsVisible ? pick(absentFriendSeats.map((seat) => chairs[seat.index])) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seatSignature, chairsVisible, chairs],
+  );
 
   const error = modelError ?? textureError;
 

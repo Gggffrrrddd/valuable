@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import type { Group, Texture } from 'three';
 import { Mesh } from 'three';
+import type { MeshStandardMaterial } from 'three';
 import {
   createWrapTextureMaterial,
   normalizeModel,
@@ -44,6 +45,30 @@ function Chair({
     normalizeModel(clone, 0.9);
     return clone;
   }, [model, texture]);
+
+  // Every chair owns its material (a shared one died with the first unmount),
+  // so only this instance's copy is freed when the seat list re-keys.
+  useEffect(
+    () => () => {
+      const freed = new Set<unknown>();
+      staged.traverse((child) => {
+        if (!(child instanceof Mesh)) return;
+        const material = child.material as
+          | (MeshStandardMaterial & { map?: Texture | null })
+          | (MeshStandardMaterial & { map?: Texture | null })[]
+          | undefined;
+        if (!material) return;
+        // clone(true) can share arrays of materials across meshes: free once.
+        for (const entry of Array.isArray(material) ? material : [material]) {
+          if (freed.has(entry)) continue;
+          freed.add(entry);
+          entry.map?.dispose();
+          entry.dispose();
+        }
+      });
+    },
+    [staged],
+  );
 
   return (
     <group

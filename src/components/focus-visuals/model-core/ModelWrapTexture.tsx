@@ -158,5 +158,19 @@ export default function ModelWrapTexture({ model, textures, options = {}, viewDi
     applyWrapTexture(model, material);
   }, [model, material]);
 
+  useEffect(
+    () => () => {
+      const applied = material as (Material & { map?: Texture | null }) | null;
+      if (!applied) return;
+      // The wrap material owns copies of the passed textures (prepareTexture
+      // clones them), so their GPU uploads are dropped here. The cloned
+      // originals are never disposed: they belong to the shared loader cache
+      // and other live instances may still reference them.
+      applied.map?.dispose();
+      applied.dispose();
+    },
+    [material],
+  );
+
   return null;
 }

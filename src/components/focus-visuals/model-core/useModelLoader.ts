@@ -99,6 +99,35 @@ export function preloadAssets(...urls: string[]): void {
   }
 }
 
+/**
+ * Live holders per cached URL. A texture clone shares its original's GPU
+ * texture, so nothing may free the shared original while any instance that
+ * cloned it is still mounted (that is what made re-keyed scenes flicker).
+ * The count is kept per URL and only the last holder frees and evicts.
+ */
+const holders = new Map<string, number>();
+
+function acquireAsset(url: string): void {
+  holders.set(url, (holders.get(url) ?? 0) + 1);
+}
+
+function releaseAsset(url: string, asset: unknown): void {
+  const left = (holders.get(url) ?? 1) - 1;
+  if (left > 0) {
+    holders.set(url, left);
+    return;
+  }
+  holders.delete(url);
+  assetCache.delete(url);
+  // Models are deliberately NOT disposed here: their geometry/materials are
+  // only reachable from the clones that own them, and freeing them risks
+  // blanking an object a caller still holds. Textures (and only the last
+  // holder) release the GPU upload so the next mount is a real fetch instead
+  // of a resurrection of a disposed texture.
+  const target = asset as { isTexture?: boolean; dispose?: () => void };
+  if (target?.isTexture) target.dispose?.();
+}
+
 /** Total load attempts per asset (initial + retries). */
 const MAX_ATTEMPTS = 3;
 /** Backoff before the 2nd and 3rd attempts. */
@@ -112,6 +141,10 @@ function useSharedAsset<T>(url: string | null | undefined): AssetState<T> {
       setState({ asset: null, isLoading: false, error: null });
       return;
     }
+    acquireAsset(url);
+    // The resolved asset this effect is holding, released on cleanup.
+    let held: unknown = null;
+    let settled = false;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     setState({ asset: null, isLoading: true, error: null });
@@ -121,7 +154,10 @@ function useSharedAsset<T>(url: string | null | undefined): AssetState<T> {
     const attempt = (n: number) => {
       loadAssetShared(url)
         .promise.then((asset) => {
-          if (!cancelled) setState({ asset: asset as T, isLoading: false, error: null });
+          if (cancelled) return;
+          settled = true;
+          held = asset;
+          setState({ asset: asset as T, isLoading: false, error: null });
         })
         .catch((error: unknown) => {
           if (cancelled) return;
@@ -140,6 +176,26 @@ function useSharedAsset<T>(url: string | null | undefined): AssetState<T> {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      // Cancelled before the asset resolved: release through the shared
+      // promise so the holder count still balances. A failed load already
+      // evicted itself from the cache and never counted as an asset.
+      if (held) {
+        releaseAsset(url, held);
+        return;
+      }
+      if (settled) {
+        // Resolved, then unmounted before the setState landed: no asset kept.
+        holders.set(url, Math.max(0, (holders.get(url) ?? 1) - 1));
+        if (!holders.get(url)) holders.delete(url);
+        return;
+      }
+      loadAssetShared(url).promise.then(
+        (asset) => releaseAsset(url, asset),
+        () => {
+          holders.set(url, Math.max(0, (holders.get(url) ?? 1) - 1));
+          if (!holders.get(url)) holders.delete(url);
+        },
+      );
     };
   }, [url]);
 
