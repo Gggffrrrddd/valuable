@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { FocusVisualProps } from './types';
 
@@ -275,179 +275,6 @@ const keyframes = `
   }
 `;
 
-/**
- * Rainfall + splashes, isolated from the timer.
- *
- * The timer re-renders every second (its 1s interval sets state in the parent
- * screen), which used to re-render all ~260 falling drops and the splash list
- * with it. Repainting hundreds of SVG paths (each a path + ellipse + CSS
- * animation, plus the two nested <svg> letterbox pads and the full-scene
- * <image>s) once per second is what stalled the jar on phones. They now live
- * here, so the tick cannot reach them; only the drop list itself re-renders,
- * as it always did, from the emission timers and the CSS animation ends.
- *
- * Geometry, timing, colours, lane walk and the 260-drop cap are byte-for-byte
- * the same maths as before — only *where* the state lives has moved.
- */
-const JarRain = memo(function JarRain({
-  running,
-  reducedMotion,
-  waterYRef,
-  jarExtentRef,
-  rainGradientId,
-  waterMaskId,
-}: {
-  running: boolean;
-  reducedMotion: boolean;
-  waterYRef: React.MutableRefObject<number>;
-  jarExtentRef: React.MutableRefObject<{ left: number; right: number }>;
-  rainGradientId: string;
-  waterMaskId: string;
-}) {
-  const [rains, setRains] = useState<FallingRain[]>([]);
-  const [jarSplashes, setJarSplashes] = useState<JarSplash[]>([]);
-  const nextRainId = useRef(0);
-  const rainLaneCursor = useRef(0);
-  const mountedRef = useRef(true);
-  useEffect(() => () => {
-    mountedRef.current = false;
-  }, []);
-
-  // Dense, constant rainfall while the session runs: several drops per tick, so
-  // the sky is always full of streaks rather than a single visible line.
-  useEffect(() => {
-    if (reducedMotion || !running) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-
-    const emitOne = () => {
-      const extent = jarExtentRef.current;
-      // Walk only the cloud footprint, one lane at a time, so every drop
-      // starts under an actual cloud instead of in empty sky.
-      const laneWidth = (CLOUD_RAIN_X1 - CLOUD_RAIN_X0) / RAIN_LANES;
-      const lane = rainLaneCursor.current % RAIN_LANES;
-      rainLaneCursor.current += 1;
-      const x = CLOUD_RAIN_X0 + laneWidth * lane + randomBetween(laneWidth * 0.18, laneWidth * 0.82);
-      const toJar = x >= extent.left && x <= extent.right;
-      // Visual start = drop.y + RAIN_OFFSET.y, so this lands exactly on the
-      // cloud's underside for that lane.
-      const y = CLOUD_UNDERSIDES[lane] - RAIN_OFFSET.y + randomBetween(2, 8);
-      const landY = toJar ? waterYRef.current : FLOOR_Y;
-      // Account for the group offset so the drop's final position lands exactly
-      // on the floor / water surface: final = y + RAIN_OFFSET.y + fall.
-      const fall = Math.max(60, landY - (y + RAIN_OFFSET.y));
-      const heavy = Math.random() < 0.34;
-      const id = nextRainId.current;
-      nextRainId.current += 1;
-      return {
-        id,
-        x,
-        y,
-        fall,
-        duration: randomBetween(2.2, 3.2) / RAIN.speed,
-        length: (heavy ? randomBetween(26, 42) : randomBetween(14, 26)) * RAIN.length,
-        width: (heavy ? randomBetween(1.6, 2.2) : randomBetween(0.9, 1.4)) * RAIN.length,
-        drift: randomBetween(-5, 5) * RAIN.wind,
-        kind: (toJar ? 'jar' : 'floor') as 'jar' | 'floor',
-        landX: x,
-        landY,
-      };
-    };
-
-    const emitBurst = () => {
-      const count = 3 + Math.floor(Math.random() * 4);
-      setRains((current) => [...current.slice(-RAIN.density), ...Array.from({ length: count }, emitOne)]);
-    };
-
-    const schedule = () => {
-      if (cancelled) return;
-      timer = setTimeout(() => {
-        // Backgrounded tabs throttle timers; nothing is drawn while hidden, so
-        // skip the work entirely instead of queueing a catch-up burst.
-        if (typeof document !== 'undefined' && document.hidden) {
-          schedule();
-          return;
-        }
-        emitBurst();
-        schedule();
-      }, randomBetween(40, 90));
-    };
-    schedule();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [reducedMotion, running, jarExtentRef, waterYRef]);
-
-  const removeDrop = useCallback((id: number) => {
-    setRains((current) => (current.length === 0 ? current : current.filter((r) => r.id !== id)));
-  }, []);
-
-  return (
-    <>
-      <g transform={`translate(${RAIN_OFFSET.x} ${RAIN_OFFSET.y})`}>
-        {rains.map((drop) => (
-          <g
-            key={drop.id}
-            style={{
-              '--x': `${drop.x}px`,
-              '--y': `${drop.y}px`,
-              '--fall': `${drop.fall}px`,
-              '--wind': `${drop.drift}px`,
-              animation: `jar-rain-fall ${drop.duration}s linear forwards`,
-            } as CSSProperties}
-            onAnimationEnd={() => {
-              removeDrop(drop.id);
-              if (drop.kind !== 'jar' || !mountedRef.current) return;
-              const splashId = nextRainId.current;
-              nextRainId.current += 1;
-              const splashX = drop.landX + RAIN_OFFSET.x;
-              setJarSplashes((current) => [...current.slice(-34), { id: splashId, x: splashX, y: drop.landY, duration: randomBetween(.5, .72), scale: randomBetween(.8, 1.5) }]);
-            }}
-          >
-            <g>
-              {/* Geometric drop: sharp point at the top, wide rounded base
-                  that tapers smoothly — exact bubble palette. */}
-              <path
-                d={
-                  drop.length > drop.width
-                    ? `M 0 0 C ${drop.width * 0.1} ${drop.length * 0.32} ${drop.width / 2} ${drop.length * 0.52} ${drop.width / 2} ${drop.length - drop.width / 2} A ${drop.width / 2} ${drop.width / 2} 0 0 1 ${-drop.width / 2} ${drop.length - drop.width / 2} C ${-drop.width / 2} ${drop.length * 0.52} ${-drop.width * 0.1} ${drop.length * 0.32} 0 0 Z`
-                    : `M 0 0 C ${drop.width * 0.4} ${drop.length * 0.4} ${drop.width / 2} ${drop.length * 0.6} 0 ${drop.length} C ${-drop.width / 2} ${drop.length * 0.6} ${-drop.width * 0.4} ${drop.length * 0.4} 0 0 Z`
-                }
-                fill={`url(#${rainGradientId})`}
-                opacity=".42"
-              />
-              <ellipse
-                cx={-drop.width * 0.12}
-                cy={drop.length * 0.62}
-                rx={Math.max(0.3, drop.width * 0.16)}
-                ry={Math.max(1.2, drop.length * 0.09)}
-                fill="#eafaff"
-                opacity=".35"
-              />
-            </g>
-          </g>
-        ))}
-      </g>
-
-      {/* Splashes where drops meet the jar's surface. */}
-      <g mask={`url(#${waterMaskId})`}>
-        {jarSplashes.map((splash) => (
-          <g key={splash.id} style={{ transform: `translate(${splash.x}px, ${splash.y}px)` }}>
-            <g
-              style={{ animation: `jar-splash ${splash.duration}s ease-out forwards`, transformOrigin: 'center', transformBox: 'fill-box', scale: splash.scale }}
-              onAnimationEnd={() => setJarSplashes((current) => current.filter((s) => s.id !== splash.id))}
-            >
-              <ellipse cx="0" cy="0" rx="9" ry="3" fill="none" stroke="#d9f4ff" strokeWidth="1.3" opacity=".7" />
-              <ellipse cx="0" cy="0" rx="4" ry="1.6" fill="#eafaff" opacity=".5" />
-            </g>
-          </g>
-        ))}
-      </g>
-    </>
-  );
-});
-
 export default function JarVisual({ progress, running = false }: FocusVisualProps) {
   const value = Math.max(0, Math.min(1, progress));
   const complete = value >= 1;
@@ -472,6 +299,9 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
   const [staged, setStaged] = useState(false);
   const sheenGradientId = `jar-sheen-${svgId}`;
   const [maskRows, setMaskRows] = useState<MaskRow[]>([]);
+  const [rains, setRains] = useState<FallingRain[]>([]);
+  const [jarSplashes, setJarSplashes] = useState<JarSplash[]>([]);
+  const nextRainId = useRef(0);
   const waterY = WATER_BASE - value * (WATER_BASE - WATER_TOP);
   const waterYRef = useRef(waterY);
   waterYRef.current = waterY;
@@ -552,6 +382,65 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
     };
   }, []);
 
+  // Dense, constant rainfall while the session runs: several drops per tick, so
+  // the sky is always full of streaks rather than a single visible line.
+  useEffect(() => {
+    if (reducedMotion || !running) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const emitOne = () => {
+      const extent = jarExtentRef.current;
+      // Walk only the cloud footprint, one lane at a time, so every drop
+      // starts under an actual cloud instead of in empty sky.
+      const laneWidth = (CLOUD_RAIN_X1 - CLOUD_RAIN_X0) / RAIN_LANES;
+      const lane = rainLaneCursor.current % RAIN_LANES;
+      rainLaneCursor.current += 1;
+      const x = CLOUD_RAIN_X0 + laneWidth * lane + randomBetween(laneWidth * 0.18, laneWidth * 0.82);
+      const toJar = x >= extent.left && x <= extent.right;
+      // Visual start = drop.y + RAIN_OFFSET.y, so this lands exactly on the
+      // cloud's underside for that lane.
+      const y = CLOUD_UNDERSIDES[lane] - RAIN_OFFSET.y + randomBetween(2, 8);
+      const landY = toJar ? waterYRef.current : FLOOR_Y;
+      // Account for the group offset so the drop's final position lands exactly
+      // on the floor / water surface: final = y + RAIN_OFFSET.y + fall.
+      const fall = Math.max(60, landY - (y + RAIN_OFFSET.y));
+      const heavy = Math.random() < 0.34;
+      const id = nextRainId.current;
+      nextRainId.current += 1;
+      return {
+        id,
+        x,
+        y,
+        fall,
+        duration: randomBetween(2.2, 3.2) / RAIN.speed,
+        length: (heavy ? randomBetween(26, 42) : randomBetween(14, 26)) * RAIN.length,
+        width: (heavy ? randomBetween(1.6, 2.2) : randomBetween(0.9, 1.4)) * RAIN.length,
+        drift: randomBetween(-5, 5) * RAIN.wind,
+        kind: (toJar ? 'jar' : 'floor') as 'jar' | 'floor',
+        landX: x,
+        landY,
+      };
+    };
+
+    const emitBurst = () => {
+      const count = 3 + Math.floor(Math.random() * 4);
+      setRains((current) => [...current.slice(-RAIN.density), ...Array.from({ length: count }, emitOne)]);
+    };
+
+    const schedule = () => {
+      if (cancelled) return;
+      timer = setTimeout(() => {
+        emitBurst();
+        schedule();
+      }, randomBetween(40, 90));
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [reducedMotion, running]);
 
   useEffect(() => {
     let cancelled = false;
@@ -776,17 +665,66 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
             />
           </g>
 
-          {/* Dense animated rainfall beneath the artwork, offset hardcoded.
-              Own layer: it renders its own drops, so the parent's once-a-second
-              tick never re-renders them. */}
-          <JarRain
-            running={running}
-            reducedMotion={reducedMotion}
-            waterYRef={waterYRef}
-            jarExtentRef={jarExtentRef}
-            rainGradientId={rainGradientId}
-            waterMaskId={waterMaskId}
-          />
+          {/* Dense animated rainfall beneath the artwork, offset hardcoded. */}
+          <g transform={`translate(${RAIN_OFFSET.x} ${RAIN_OFFSET.y})`}>
+            {rains.map((drop) => (
+              <g
+                key={drop.id}
+                style={{
+                  '--x': `${drop.x}px`,
+                  '--y': `${drop.y}px`,
+                  '--fall': `${drop.fall}px`,
+                  '--wind': `${drop.drift}px`,
+                  animation: `jar-rain-fall ${drop.duration}s linear forwards`,
+                } as CSSProperties}
+                onAnimationEnd={() => {
+                  setRains((current) => current.filter((r) => r.id !== drop.id));
+                  if (drop.kind !== 'jar') return;
+                  const splashId = nextRainId.current;
+                  nextRainId.current += 1;
+                  const splashX = drop.landX + RAIN_OFFSET.x;
+                  setJarSplashes((current) => [...current.slice(-34), { id: splashId, x: splashX, y: drop.landY, duration: randomBetween(.5, .72), scale: randomBetween(.8, 1.5) }]);
+                }}
+              >
+                <g>
+                  {/* Geometric drop: sharp point at the top, wide rounded base
+                      that tapers smoothly — exact bubble palette. */}
+                  <path
+                    d={
+                      drop.length > drop.width
+                        ? `M 0 0 C ${drop.width * 0.1} ${drop.length * 0.32} ${drop.width / 2} ${drop.length * 0.52} ${drop.width / 2} ${drop.length - drop.width / 2} A ${drop.width / 2} ${drop.width / 2} 0 0 1 ${-drop.width / 2} ${drop.length - drop.width / 2} C ${-drop.width / 2} ${drop.length * 0.52} ${-drop.width * 0.1} ${drop.length * 0.32} 0 0 Z`
+                        : `M 0 0 C ${drop.width * 0.4} ${drop.length * 0.4} ${drop.width / 2} ${drop.length * 0.6} 0 ${drop.length} C ${-drop.width / 2} ${drop.length * 0.6} ${-drop.width * 0.4} ${drop.length * 0.4} 0 0 Z`
+                    }
+                    fill={`url(#${rainGradientId})`}
+                    opacity=".42"
+                  />
+                  <ellipse
+                    cx={-drop.width * 0.12}
+                    cy={drop.length * 0.62}
+                    rx={Math.max(0.3, drop.width * 0.16)}
+                    ry={Math.max(1.2, drop.length * 0.09)}
+                    fill="#eafaff"
+                    opacity=".35"
+                  />
+                </g>
+              </g>
+            ))}
+          </g>
+
+          {/* Splashes where drops meet the jar's surface. */}
+          <g mask={`url(#${waterMaskId})`}>
+            {jarSplashes.map((splash) => (
+              <g key={splash.id} style={{ transform: `translate(${splash.x}px, ${splash.y}px)` }}>
+                <g
+                  style={{ animation: `jar-splash ${splash.duration}s ease-out forwards`, transformOrigin: 'center', transformBox: 'fill-box', scale: splash.scale }}
+                  onAnimationEnd={() => setJarSplashes((current) => current.filter((s) => s.id !== splash.id))}
+                >
+                  <ellipse cx="0" cy="0" rx="9" ry="3" fill="none" stroke="#d9f4ff" strokeWidth="1.3" opacity=".7" />
+                  <ellipse cx="0" cy="0" rx="4" ry="1.6" fill="#eafaff" opacity=".5" />
+                </g>
+              </g>
+            ))}
+          </g>
 
           {/* Calibrated silhouette: only the reveal rect's top edge rises. */}
           <g mask={`url(#${waterMaskId})`}>
