@@ -28,6 +28,8 @@ type LoaderKind = 'obj' | 'glb' | 'texture';
 interface CacheEntry {
   promise: Promise<unknown>;
   label: string;
+  /** Resolved value, kept for the whole app session (see `cachedAsset`). */
+  asset?: unknown;
 }
 
 const assetCache = new Map<string, CacheEntry>();
@@ -59,15 +61,30 @@ function loadAssetShared(url: string): { promise: Promise<unknown>; label: strin
   const label = describeAsset(url);
   const entry: CacheEntry = {
     label,
-    promise: loadAssetUncached(url, kindForUrl(url)).catch((cause) => {
-      // Evict the failure so a later retry is not poisoned by this result.
-      assetCache.delete(url);
-      const message = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(`Failed to load ${label}: ${url} — ${message}`);
-    }),
+    promise: loadAssetUncached(url, kindForUrl(url))
+      .then((asset) => {
+        entry.asset = asset;
+        return asset;
+      })
+      .catch((cause) => {
+        // Evict the failure so a later retry is not poisoned by this result.
+        assetCache.delete(url);
+        const message = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`Failed to load ${label}: ${url} — ${message}`);
+      }),
   };
   assetCache.set(url, entry);
   return entry;
+}
+
+/**
+ * Resolved asset already in the shared cache, if any. Read synchronously on
+ * mount so a component that unmounts and mounts again (the seat/book/
+ * character lists follow presence) renders the model on the first frame
+ * instead of starting empty and loading the file a second time.
+ */
+function cachedAsset(url: string): unknown {
+  return assetCache.get(url)?.asset ?? null;
 }
 
 function describeAsset(url: string): string {
@@ -100,33 +117,14 @@ export function preloadAssets(...urls: string[]): void {
 }
 
 /**
- * Live holders per cached URL. A texture clone shares its original's GPU
- * texture, so nothing may free the shared original while any instance that
- * cloned it is still mounted (that is what made re-keyed scenes flicker).
- * The count is kept per URL and only the last holder frees and evicts.
+ * Assets stay in the shared cache for the whole app session. Nothing in the
+ * app disposes a cached original texture (materials clone it and dispose only
+ * their own copy, which three refcounts), so there is nothing to free on
+ * unmount — and evicting on the last holder was what made the study table
+ * blink: the seat/book/character lists follow presence, so a status change
+ * unmounted a model component, dropped its file from the cache, and the next
+ * mount had to fetch and parse it again, leaving an empty hole on screen.
  */
-const holders = new Map<string, number>();
-
-function acquireAsset(url: string): void {
-  holders.set(url, (holders.get(url) ?? 0) + 1);
-}
-
-function releaseAsset(url: string, asset: unknown): void {
-  const left = (holders.get(url) ?? 1) - 1;
-  if (left > 0) {
-    holders.set(url, left);
-    return;
-  }
-  holders.delete(url);
-  assetCache.delete(url);
-  // Models are deliberately NOT disposed here: their geometry/materials are
-  // only reachable from the clones that own them, and freeing them risks
-  // blanking an object a caller still holds. Textures (and only the last
-  // holder) release the GPU upload so the next mount is a real fetch instead
-  // of a resurrection of a disposed texture.
-  const target = asset as { isTexture?: boolean; dispose?: () => void };
-  if (target?.isTexture) target.dispose?.();
-}
 
 /** Total load attempts per asset (initial + retries). */
 const MAX_ATTEMPTS = 3;
@@ -134,17 +132,27 @@ const MAX_ATTEMPTS = 3;
 const RETRY_DELAYS = [800, 2000];
 
 function useSharedAsset<T>(url: string | null | undefined): AssetState<T> {
-  const [state, setState] = useState<AssetState<T>>({ asset: null, isLoading: !!url, error: null });
+  const [state, setState] = useState<AssetState<T>>(() => {
+    const cached = url ? cachedAsset(url) : null;
+    return { asset: (cached as T) ?? null, isLoading: !!url && !cached, error: null };
+  });
 
   useEffect(() => {
     if (!url) {
       setState({ asset: null, isLoading: false, error: null });
       return;
     }
-    acquireAsset(url);
-    // The resolved asset this effect is holding, released on cleanup.
-    let held: unknown = null;
-    let settled = false;
+    // Already resolved (this component mounted before): show it immediately,
+    // no loading frame and no second fetch.
+    const cached = cachedAsset(url);
+    if (cached) {
+      setState((prev) =>
+        prev.asset === cached && !prev.isLoading && !prev.error
+          ? prev
+          : { asset: cached as T, isLoading: false, error: null },
+      );
+      return;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     setState({ asset: null, isLoading: true, error: null });
@@ -155,8 +163,6 @@ function useSharedAsset<T>(url: string | null | undefined): AssetState<T> {
       loadAssetShared(url)
         .promise.then((asset) => {
           if (cancelled) return;
-          settled = true;
-          held = asset;
           setState({ asset: asset as T, isLoading: false, error: null });
         })
         .catch((error: unknown) => {
@@ -176,26 +182,6 @@ function useSharedAsset<T>(url: string | null | undefined): AssetState<T> {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      // Cancelled before the asset resolved: release through the shared
-      // promise so the holder count still balances. A failed load already
-      // evicted itself from the cache and never counted as an asset.
-      if (held) {
-        releaseAsset(url, held);
-        return;
-      }
-      if (settled) {
-        // Resolved, then unmounted before the setState landed: no asset kept.
-        holders.set(url, Math.max(0, (holders.get(url) ?? 1) - 1));
-        if (!holders.get(url)) holders.delete(url);
-        return;
-      }
-      loadAssetShared(url).promise.then(
-        (asset) => releaseAsset(url, asset),
-        () => {
-          holders.set(url, Math.max(0, (holders.get(url) ?? 1) - 1));
-          if (!holders.get(url)) holders.delete(url);
-        },
-      );
     };
   }, [url]);
 
