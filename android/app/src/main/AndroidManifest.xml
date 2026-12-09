@@ -44,14 +44,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Focus features: the end-of-session alert (Android 13+ runtime grant),
-         exact delivery for a timer app (USE_EXACT_ALARM, the Play-accepted
-         form for countdown timers - SCHEDULE_EXACT_ALARM is deliberately
-         removed below), and the one-time Do Not Disturb policy grant that
-         FocusDndPlugin asks Android for. -->
+         exact delivery where the user allows it, and the one-time Do Not
+         Disturb policy grant that FocusDndPlugin asks Android for.
+         USE_EXACT_ALARM is reserved by Play for apps whose core functionality
+         is an alarm clock or calendar, so a focus timer must not declare it.
+         SCHEDULE_EXACT_ALARM is the user-granted (Alarms & reminders) form;
+         FocusDndPlugin checks canScheduleExactAlarms() and falls back to an
+         inexact idle-allowed alarm when it is not granted. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
-    <!-- @capacitor/local-notifications pulls this in; a countdown timer is not
-         a calendar alarm, so it must not ship. -->
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />
 </manifest>
