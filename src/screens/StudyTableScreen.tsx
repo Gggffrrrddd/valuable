@@ -31,6 +31,31 @@ const OWN_STATUS_BY_STATE: Record<LocalFocusState, CirclePresenceStatus> = {
   paused: 'paused',
 };
 
+/** Poll-unchanged guards. A presence poll returns a brand-new object every
+ *  tick; keeping the previous one when the values are identical stops the
+ *  whole rotated stage (and its 3D scene) from re-rendering for nothing. */
+function sameStatuses(
+  a: Record<string, CirclePresenceStatus>,
+  b: Record<string, CirclePresenceStatus>,
+): boolean {
+  const aKeys = Object.keys(a);
+  if (aKeys.length !== Object.keys(b).length) return false;
+  for (const k of aKeys) if (a[k] !== b[k]) return false;
+  return true;
+}
+
+/** Only the fields the seats actually render decide identity (id, name,
+ *  character) — exactly what TableScene3D consumes. */
+function sameFriends(a: CircleFriend[] | null, b: CircleFriend[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id) return false;
+    if (a[i].display_name !== b[i].display_name) return false;
+    if (a[i].avatar_character !== b[i].avatar_character) return false;
+  }
+  return true;
+}
+
 /** Tuned reference for the sitting-character chairs (final hardcoded values). */
 const CHARACTER_REFERENCE: ObjectTransform = {
   scale: 0.74,
@@ -150,6 +175,10 @@ const PLANT_TRANSFORM: ObjectTransform = {
   rotationY: 0,
   rotationZ: 0,
 };
+
+/** Stable array identity: a fresh `[PLANT_TRANSFORM]` literal per render
+ *  defeats every memo inside the 3D scene. */
+const PLANT_TRANSFORMS: ObjectTransform[] = [PLANT_TRANSFORM];
 
 /** Reference pen holder (slot 1); slots 2-6 replicate it 60 degrees apart. */
 const PEN_HOLDER_REFERENCE: ObjectTransform = {
@@ -285,10 +314,12 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
           : Promise.resolve(null),
       ]);
       if (!cancelled) {
-        setStatuses(result);
+        setStatuses((prev) => (sameStatuses(prev, result) ? prev : result));
         // Refresh profiles too: a friend may change character while this table
         // is open, and everyone should see the new avatar on the next poll.
-        if (latestFriends) setFriends(latestFriends);
+        if (latestFriends) {
+          setFriends((prev) => (sameFriends(prev, latestFriends) ? prev : latestFriends));
+        }
       }
     };
     void tick();
@@ -318,12 +349,17 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
     };
   }, []);
 
-  const self: SeatOccupant = {
-    id: 'self',
-    name: profile?.display_name || 'You',
-    status: OWN_STATUS_BY_STATE[ownState],
-    avatarCharacter: resolveAvatarCharacter(profile?.avatar_character),
-  };
+  // Stable identity: the 3D scene's memos key off these objects, so a fresh
+  // literal on every polling render used to re-render the whole scene graph.
+  const self = useMemo<SeatOccupant>(
+    () => ({
+      id: 'self',
+      name: profile?.display_name || 'You',
+      status: OWN_STATUS_BY_STATE[ownState],
+      avatarCharacter: resolveAvatarCharacter(profile?.avatar_character),
+    }),
+    [profile?.display_name, profile?.avatar_character, ownState],
+  );
 
   // Immersive table: hide the phone's own system bars while the landscape
   // table shows, same as timer sessions. Fail-soft outside Fullscreen API.
@@ -369,15 +405,21 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
   // Seat 0 is always you; the friends on the other seats are the user's pick
   // (stale ids dropped), or the old first-five order until they pick.
   const seatFriendIds = seatIds ?? fallbackSeatIds(friends || []);
-  const seatedFriends: SeatOccupant[] = seatedFriendsFor(
-    friends || [],
-    seatFriendIds,
-  ).map((f) => ({
-    id: f.id,
-    name: f.display_name,
-    status: statuses[f.id] ?? 'offline',
-    avatarCharacter: resolveAvatarCharacter(f.avatar_character),
-  }));
+  // Same reason: stable array identity while the seats/statuses are unchanged,
+  // so a presence poll that returns the same state renders nothing new.
+  const seatKey = seatFriendIds.join(',');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const seatedFriends = useMemo<SeatOccupant[]>(
+    () =>
+      seatedFriendsFor(friends || [], seatFriendIds).map((f) => ({
+        id: f.id,
+        name: f.display_name,
+        status: statuses[f.id] ?? 'offline',
+        avatarCharacter: resolveAvatarCharacter(f.avatar_character),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [friends, seatKey, statuses],
+  );
 
   const counts = useMemo(() => {
     const all = [self.status, ...seatedFriends.map((f) => f.status)];
@@ -401,7 +443,7 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
           girlTransforms={SEAT_GIRLS}
           bookTransforms={BOOK_TRANSFORMS}
           openBookTransforms={openBookTransforms}
-          plantTransforms={[PLANT_TRANSFORM]}
+          plantTransforms={PLANT_TRANSFORMS}
           penHolderTransforms={PEN_HOLDER_TRANSFORMS}
           chairsVisible
           booksVisible

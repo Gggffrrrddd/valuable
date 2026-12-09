@@ -1,5 +1,5 @@
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { CanvasTexture, ClampToEdgeWrapping, Group, Mesh, SRGBColorSpace, Texture } from 'three';
 import {
@@ -188,7 +188,7 @@ function CanvasSizeFix({ wrapRef }: { wrapRef: React.RefObject<HTMLDivElement | 
   return null;
 }
 
-export default function TableScene3D({
+function TableScene3DImpl({
   self,
   friends = [],
   transform = DEFAULT_TABLE_TRANSFORM,
@@ -606,3 +606,9 @@ const ChairOrbit = ({
   });
   return <group ref={ref} position={[center[0], 0, center[1]]}>{children}</group>;
 };
+
+/* Perf: the scene is a pure function of its props, and every prop the study
+   table passes is reference-stable (constants + memoized seat arrays). Without
+   memo, each 6s presence poll re-reconciled the entire ~500k-triangle scene
+   graph on the UI thread. Same output, no visual change. */
+export default memo(TableScene3DImpl);
