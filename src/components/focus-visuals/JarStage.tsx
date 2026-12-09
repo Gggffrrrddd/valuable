@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 /**
@@ -32,6 +32,18 @@ function isLockedContext(): boolean {
   }
 }
 
+/**
+ * True while the children are rendered inside the active fixed stage. The
+ * visual gates its stage-only backdrop + edge dissolve on this value instead
+ * of querying the DOM after mount, so the fade/fill is already part of the
+ * first painted frame (same frame as the stage geometry below).
+ */
+const JarStageContext = createContext(false);
+
+export function useJarStaged(): boolean {
+  return useContext(JarStageContext);
+}
+
 export default function JarStage({
   enabled,
   children,
@@ -42,11 +54,13 @@ export default function JarStage({
   const ref = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState<{ left: number; top: number; scale: number } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     // The host is the visual box inside `.mob-sim`. clientWidth/clientHeight
     // are transform-unaware, so in the portrait sim they read the true
     // landscape stage rather than the rotated bounding box.
+    // Layout effect: the stage must be measured and rendered before the first
+    // paint, otherwise the frame before the measurement has no stage/backdrop.
     const host = el?.parentElement;
     if (!el || !host) return;
 
@@ -93,7 +107,7 @@ export default function JarStage({
           : undefined
       }
     >
-      {children}
+      <JarStageContext.Provider value={active}>{children}</JarStageContext.Provider>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 /**
@@ -181,10 +181,12 @@ export default function TreeStage({
   const ref = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState<{ left: number; top: number; scale: number } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     // The host is the visual box inside the sim. clientWidth/clientHeight are
     // transform-unaware, so they read the true landscape stage.
+    // Layout effect: measure + render the stage before the first paint, so the
+    // backdrop and edge fades are part of the first frame, not one frame later.
     const host = el?.parentElement;
     if (!el || !host) return;
 

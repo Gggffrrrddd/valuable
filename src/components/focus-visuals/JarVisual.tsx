@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { JR_STAGE_H, JR_STAGE_W, useJarStaged } from './JarStage';
 import type { FocusVisualProps } from './types';
 
 const JAR_SCENE_URL = '/visuals/jar/jar-scene.png';
@@ -292,11 +293,18 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
   const cloudEdgeMaskId = `jar-cloud-edge-${svgId}`;
   const cloudLeftFadeId = `jar-cloud-left-${svgId}`;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [viewport, setViewport] = useState({ width: IMG_W, height: IMG_H });
+  const [measuredViewport, setMeasuredViewport] = useState({ width: IMG_W, height: IMG_H });
   /** True while rendering inside the fixed mobile stage (.jr-stage). Gates
    *  the sampled backdrop + edge dissolve so the desktop/portrait paths stay
-   *  pixel-identical to before. */
-  const [staged, setStaged] = useState(false);
+   *  pixel-identical to before. Comes from the stage itself, so it already
+   *  matches the first frame (no post-mount DOM query). */
+  const staged = useJarStaged();
+  /** Inside the stage the box is the fixed 1366x768 reference, known without
+   *  measuring; using it during render keeps the first painted frame identical
+   *  to the settled one. */
+  const viewport = staged
+    ? { width: JR_STAGE_W, height: JR_STAGE_H }
+    : measuredViewport;
   const sheenGradientId = `jar-sheen-${svgId}`;
   const [maskRows, setMaskRows] = useState<MaskRow[]>([]);
   const [rains, setRains] = useState<FallingRain[]>([]);
@@ -323,7 +331,6 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
       // box itself (transform-unaware layout px, e.g. 1366×768), never the
       // sim screen — the stage scale is applied outside the SVG.
       const jarStage = element.closest('.jr-stage') as HTMLElement | null;
-      setStaged(Boolean(jarStage));
       if (jarStage) {
         const jw = element.offsetWidth;
         const jh = element.offsetHeight;
@@ -368,7 +375,7 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
       // Gate: never apply a collapsed/0×0/stale box to the scene — keep the
       // previous (sane aspect-correct) viewport until a real size lands.
       if (w < 1 || h < 1) return;
-      setViewport((prev) =>
+      setMeasuredViewport((prev) =>
         Math.abs(prev.width - w) < 0.5 && Math.abs(prev.height - h) < 0.5 ? prev : { width: w, height: h },
       );
     };
