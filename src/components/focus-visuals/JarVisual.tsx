@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { FocusVisualProps } from './types';
 
@@ -505,25 +505,14 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
   const sceneTransform = `translate(${offsetX} ${offsetY}) scale(${scale})`;
 
   const waterTransition = reducedMotion ? undefined : 'transform 1s linear';
-
-  return (
-    <div
-      ref={containerRef}
-      className={`focus-visual ${complete ? 'visual-complete' : ''}`}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        width: '100%',
-        height: '100%',
-        maxWidth: 'none',
-        maxHeight: 'none',
-        overflow: 'hidden',
-      }}
-      role="img"
-      aria-label={`Water jar ${Math.round(value * 100)} percent complete`}
-    >
-      <style>{keyframes}</style>
-      <svg width="100%" height="100%" viewBox={`0 0 ${viewport.width} ${viewport.height}`} preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: staged ? 'visible' : 'hidden' }} aria-hidden="true">
+  // Perf: the static artwork (defs, sampled letterbox strips, scene + cloud
+  // images) is built once and reused by reference. React bails out of a
+  // subtree whose element identity is unchanged, so a rain drop ending or the
+  // 1s timer tick no longer re-reconciles this ~90-node static layer. The rain
+  // path below is untouched: same state, same emitters, same keyframes.
+  const staticDefs = useMemo(
+    () => (
+      <>
         <defs>
           <mask id={waterMaskId} maskUnits="userSpaceOnUse" x={WATER_IMAGE.x} y={WATER_IMAGE.y} width={WATER_IMAGE.width} height={WATER_IMAGE.height} mask-type="alpha">
             <image href={WATER_CALIBRATION_URL} x={WATER_IMAGE.x} y={WATER_IMAGE.y} width={WATER_IMAGE.width} height={WATER_IMAGE.height} preserveAspectRatio="none" />
@@ -613,15 +602,14 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
             <rect x={CLOUD_LOCAL_X} y="0" width={CLOUD_LOCAL_FADE} height="940" fill={`url(#${cloudLeftFadeId})`} />
           </mask>
         </defs>
-
-        <g transform={sceneTransform}>
-          {/* Letterbox continuation (mobile fixed stage only). Each side is a
-              nested <svg> whose viewBox is an EDGE_PX-wide strip of the
-              artwork, stretched with preserveAspectRatio="none": the letterbox
-              is literally made of the stage edge's own pixels, so no colour
-              step can form where the two meet. Each strip also reaches EDGE_FADE
-              inward, so the scene's edge-dissolve fades into the very same edge
-              colour instead of into the session background. */}
+      </>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [waterMaskId, waterGradientId, rainGradientId, floorGradientId, edgeFadeLId, edgeFadeRId, edgeFadeTId, edgeFadeBId, edgeFadeMaskId, cloudEdgeMaskId, cloudLeftFadeId, sheenGradientId],
+  );
+  const staticScene = useMemo(
+    () => (
+      <>
           {staged && (
             <g>
               {[
@@ -664,6 +652,42 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
               mask={staged ? `url(#${cloudEdgeMaskId})` : undefined}
             />
           </g>
+      </>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [staged, edgeFadeMaskId, cloudEdgeMaskId],
+  );
+
+
+  return (
+    <div
+      ref={containerRef}
+      className={`focus-visual ${complete ? 'visual-complete' : ''}`}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        maxWidth: 'none',
+        maxHeight: 'none',
+        overflow: 'hidden',
+      }}
+      role="img"
+      aria-label={`Water jar ${Math.round(value * 100)} percent complete`}
+    >
+      <style>{keyframes}</style>
+      <svg width="100%" height="100%" viewBox={`0 0 ${viewport.width} ${viewport.height}`} preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: staged ? 'visible' : 'hidden' }} aria-hidden="true">
+          {staticDefs}
+
+        <g transform={sceneTransform}>
+          {/* Letterbox continuation (mobile fixed stage only). Each side is a
+              nested <svg> whose viewBox is an EDGE_PX-wide strip of the
+              artwork, stretched with preserveAspectRatio="none": the letterbox
+              is literally made of the stage edge's own pixels, so no colour
+              step can form where the two meet. Each strip also reaches EDGE_FADE
+              inward, so the scene's edge-dissolve fades into the very same edge
+              colour instead of into the session background. */}
+          {staticScene}
 
           {/* Dense animated rainfall beneath the artwork, offset hardcoded. */}
           <g transform={`translate(${RAIN_OFFSET.x} ${RAIN_OFFSET.y})`}>
