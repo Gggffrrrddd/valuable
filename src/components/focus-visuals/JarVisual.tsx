@@ -664,38 +664,15 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [staged, edgeFadeMaskId, cloudEdgeMaskId],
   );
-
-
-  return (
-    <div
-      ref={containerRef}
-      className={`focus-visual ${complete ? 'visual-complete' : ''}`}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        width: '100%',
-        height: '100%',
-        maxWidth: 'none',
-        maxHeight: 'none',
-        overflow: 'hidden',
-      }}
-      role="img"
-      aria-label={`Water jar ${Math.round(value * 100)} percent complete`}
-    >
-      <style>{keyframes}</style>
-      <svg width="100%" height="100%" viewBox={`0 0 ${viewport.width} ${viewport.height}`} preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: staged ? 'visible' : 'hidden' }} aria-hidden="true">
-          {staticDefs}
-
-        <g transform={sceneTransform}>
-          {/* Letterbox continuation (mobile fixed stage only). Each side is a
-              nested <svg> whose viewBox is an EDGE_PX-wide strip of the
-              artwork, stretched with preserveAspectRatio="none": the letterbox
-              is literally made of the stage edge's own pixels, so no colour
-              step can form where the two meet. Each strip also reaches EDGE_FADE
-              inward, so the scene's edge-dissolve fades into the very same edge
-              colour instead of into the session background. */}
-          {staticScene}
-
+  // Perf: same treatment for the animated layer. The once-a-second timer tick
+  // re-renders this component (the water level moves with it), which used to
+  // walk every live drop and splash node again once a second — the work that
+  // stalled the rain on phones. The element is rebuilt only when the two lists
+  // actually change, so a tick that changes nothing bails out of this subtree.
+  // State, emitters, geometry, keyframes, order and masks are unchanged.
+  const rainLayer = useMemo(
+    () => (
+      <>
           {/* Dense animated rainfall beneath the artwork, offset hardcoded. */}
           <g transform={`translate(${RAIN_OFFSET.x} ${RAIN_OFFSET.y})`}>
             {rains.map((drop) => (
@@ -756,6 +733,44 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
               </g>
             ))}
           </g>
+      </>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rains, jarSplashes],
+  );
+
+
+  return (
+    <div
+      ref={containerRef}
+      className={`focus-visual ${complete ? 'visual-complete' : ''}`}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        maxWidth: 'none',
+        maxHeight: 'none',
+        overflow: 'hidden',
+      }}
+      role="img"
+      aria-label={`Water jar ${Math.round(value * 100)} percent complete`}
+    >
+      <style>{keyframes}</style>
+      <svg width="100%" height="100%" viewBox={`0 0 ${viewport.width} ${viewport.height}`} preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: staged ? 'visible' : 'hidden' }} aria-hidden="true">
+          {staticDefs}
+
+        <g transform={sceneTransform}>
+          {/* Letterbox continuation (mobile fixed stage only). Each side is a
+              nested <svg> whose viewBox is an EDGE_PX-wide strip of the
+              artwork, stretched with preserveAspectRatio="none": the letterbox
+              is literally made of the stage edge's own pixels, so no colour
+              step can form where the two meet. Each strip also reaches EDGE_FADE
+              inward, so the scene's edge-dissolve fades into the very same edge
+              colour instead of into the session background. */}
+          {staticScene}
+
+          {rainLayer}
 
           {/* Calibrated silhouette: only the reveal rect's top edge rises. */}
           <g mask={`url(#${waterMaskId})`}>
