@@ -610,10 +610,6 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
   const staticScene = useMemo(
     () => (
       <>
-          {/* Same coordinate space as before the memo split (the caller's
-              sceneTransform group is either <g> or <svg>; this <g> is
-              transparent under both). Rain/splash stay in the parent. */}
-          <g>
           {staged && (
             <g>
               {[
@@ -655,7 +651,6 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
               preserveAspectRatio="none"
               mask={staged ? `url(#${cloudEdgeMaskId})` : undefined}
             />
-          </g>
           </g>
       </>
     ),
