@@ -1,6 +1,9 @@
 {
   "cleanUrls": true,
-  "rewrites": [{ "source": "/delete-account", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/delete-account", "destination": "/index.html" },
+    { "source": "/tester-board", "destination": "/api/tester-board" }
+  ],
   "headers": [
     {
       "source": "/index.html",
@@ -18,6 +21,13 @@
           "key": "Cache-Control",
           "value": "no-cache, no-store, must-revalidate"
         }
+      ]
+    },
+    {
+      "source": "/tester-board",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" },
+        { "key": "Cache-Control", "value": "no-store, max-age=0" }
       ]
     }
   ]
