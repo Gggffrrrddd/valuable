@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { FocusVisualProps } from './types';
 
@@ -129,7 +129,16 @@ export default function TreeVisual({ progress, duration }: TreeVisualProps) {
   const complete = progress >= 1;
   const reducedMotion = useReducedMotion();
   const containerRef = useRef<HTMLDivElement>(null);
-  const boundaryRef = useRef(1);
+  /**
+   * Rightmost x (0..1) a leaf may occupy. It has to be state, not a ref: the
+   * leaf positions are memoised, so a ref written by an effect left the first
+   * paint on the default full-spread value and then snapped every landed leaf
+   * to the measured value on the next leaf shed — which read as "the fallen
+   * leaves jump left" after coming back from another screen and re-mounting.
+   * Measuring in a layout effect means the corrected positions are what gets
+   * painted in the first place.
+   */
+  const [boundary, setBoundary] = useState(0.98);
   const [sessionLeafIndex, setSessionLeafIndex] = useState<number>(0);
   const [sessionColor] = useState(() => {
     const key = 'treeSessionCount';
@@ -144,7 +153,7 @@ export default function TreeVisual({ progress, duration }: TreeVisualProps) {
     setSessionLeafIndex(Math.floor(Math.random() * LEAF_ASSETS.length));
   }, [activeSession]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeSession) return;
     const colon = document.querySelector('.flip-colon') as HTMLElement | null;
     const container = containerRef.current;
@@ -176,7 +185,7 @@ export default function TreeVisual({ progress, duration }: TreeVisualProps) {
         && loc.top >= cr.top && loc.top <= cr.bottom;
       frac = (loc.left - cr.left) / cr.width;
     }
-    boundaryRef.current = inside ? Math.max(0.15, Math.min(0.98, frac)) : 0.98;
+    setBoundary(inside ? Math.max(0.15, Math.min(0.98, frac)) : 0.98);
   }, [activeSession]);
 
   const shedCount = useMemo(() => {
@@ -186,12 +195,12 @@ export default function TreeVisual({ progress, duration }: TreeVisualProps) {
   }, [activeSession, complete, progress]);
 
   const leafStyles = useMemo(() => {
-    const clampX = (rawX: number) => Math.min(rawX, boundaryRef.current - 0.008);
+    const clampX = (rawX: number) => Math.min(rawX, boundary - 0.008);
     // Landed spots spread across the allowed region instead of piling up
     // at the boundary (which rendered as a single vertical line).
     const fitLandX = (rawX: number) => {
       const lo = 0.05;
-      const hi = Math.max(lo + 0.01, boundaryRef.current - 0.008);
+      const hi = Math.max(lo + 0.01, boundary - 0.008);
       const t = Math.min(Math.max(rawX, lo), 0.95);
       return lo + ((t - lo) / 0.9) * (hi - lo);
     };    const sessionLeafSrc = LEAF_ASSETS[sessionLeafIndex] ?? LEAF_URL;
@@ -256,7 +265,7 @@ export default function TreeVisual({ progress, duration }: TreeVisualProps) {
         : null;
       return { id: leaf.id, style, cls, leafSrc: sessionLeafSrc, fresh };
     });
-  }, [activeSession, shedCount, reducedMotion, sessionLeafIndex, sessionColor]);
+  }, [activeSession, boundary, shedCount, reducedMotion, sessionLeafIndex, sessionColor]);
 
   return (
     <div
