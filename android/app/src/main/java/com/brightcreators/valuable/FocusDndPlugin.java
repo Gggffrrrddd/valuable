@@ -89,6 +89,21 @@ public class FocusDndPlugin extends Plugin {
     }
 
     /**
+     * Whether Android will accept an exact alarm from this app. Always true
+     * before Android 12, where exact alarms need no special access.
+     */
+    private static boolean canScheduleExact(Context context) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+            AlarmManager am =
+                    (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
      * Core restore, safe to call from any thread and any number of times.
      * Shared with FocusDndAlarmReceiver so the alarm path cannot drift from
      * the in-app restore(): only undoes our own change (the filter must still
@@ -219,8 +234,7 @@ public class FocusDndPlugin extends Plugin {
                     .apply();
             ensureNotificationChannel(context);
             PendingIntent pending = alarmPendingIntent(context);
-            boolean exact =
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
+            boolean exact = canScheduleExact(context);
             try {
                 if (exact) {
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pending);
@@ -355,6 +369,44 @@ public class FocusDndPlugin extends Plugin {
             call.resolve();
         } catch (Exception e) {
             call.reject("Could not open notification settings", "SETTINGS_UNAVAILABLE");
+        }
+    }
+
+    /**
+     * Whether the system currently allows exact alarms. The JS side uses this
+     * to decide whether the one-time "Alarms & reminders" screen still needs to
+     * be shown when the end-of-session alert is switched on.
+     */
+    @PluginMethod
+    public void isExactAlarmGranted(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("granted", canScheduleExact(getContext()));
+        call.resolve(result);
+    }
+
+    /**
+     * Android's per-app "Alarms & reminders" screen. From Android 14 the
+     * SCHEDULE_EXACT_ALARM permission is denied by default for new installs,
+     * so the user has to allow it once before an exact end-of-session alarm
+     * can be armed; without it scheduleEndAlarm() falls back to an inexact
+     * idle-allowed alarm.
+     */
+    @PluginMethod
+    public void openExactAlarmSettings(PluginCall call) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not open exact alarm settings", "SETTINGS_UNAVAILABLE");
         }
     }
 

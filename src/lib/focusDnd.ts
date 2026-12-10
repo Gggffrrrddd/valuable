@@ -6,6 +6,10 @@ interface FocusDndNative {
   openAccessSettings(): Promise<void>;
   /** App-notification settings page. Missing on builds before this method. */
   openNotificationSettings(): Promise<void>;
+  /** Whether Android currently allows exact alarms (true before Android 12). */
+  isExactAlarmGranted(): Promise<{ granted: boolean }>;
+  /** Per-app "Alarms & reminders" screen (Android 12+). */
+  openExactAlarmSettings(): Promise<void>;
   enable(): Promise<{ changed: boolean; previous: number }>;
   restore(): Promise<void>;
   scheduleEnd(options: {
@@ -78,6 +82,36 @@ export async function openNotificationSettings(): Promise<boolean> {
   } catch (e) {
     console.warn("Could not open notification settings", e);
     return false;
+  }
+}
+
+/**
+ * Whether Android currently lets this app set exact alarms. Always true on
+ * web/iOS and before Android 12; false when the user has not granted
+ * "Alarms & reminders" on Android 14+.
+ */
+export async function isExactAlarmGranted(): Promise<boolean> {
+  if (!isSupported()) return false;
+  try {
+    const result = await FocusDnd.isExactAlarmGranted();
+    return result?.granted === true;
+  } catch {
+    // Builds before this method: assume the permission is available, so the
+    // caller never sends the user to a screen it cannot open.
+    return true;
+  }
+}
+
+/**
+ * Opens this app's "Alarms & reminders" system screen, where exact alarms are
+ * granted on Android 12+. No-op off Android; never throws.
+ */
+export async function openExactAlarmSettings(): Promise<void> {
+  if (!isSupported()) return;
+  try {
+    await FocusDnd.openExactAlarmSettings();
+  } catch (e) {
+    console.warn("Could not open exact alarm settings", e);
   }
 }
 

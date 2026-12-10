@@ -10,6 +10,7 @@ import {
 import {
   ensureSessionAlertChannel,
   cancelSessionEndAlert,
+  ensureExactAlarmAccess,
   getNotificationPermission,
   requestSessionAlertPermission,
   type NotificationPermission,
@@ -203,8 +204,11 @@ export default function SettingsFocus() {
     setAlert(next);
     setFocusAlert(next);
     if (next) {
-      await requestSessionAlertPermission();
+      const allowed = await requestSessionAlertPermission();
       await ensureSessionAlertChannel();
+      // Exact alarms are a separate, user-granted permission on Android 14+.
+      // Only worth asking for once the notification itself is allowed.
+      if (allowed) await ensureExactAlarmAccess();
     } else {
       await cancelSessionEndAlert();
     }

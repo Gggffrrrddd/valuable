@@ -4,6 +4,8 @@ import {
   SESSION_END_ALERT_BODY,
   SESSION_END_ALERT_TITLE,
   cancelEnd,
+  isExactAlarmGranted,
+  openExactAlarmSettings,
   scheduleEnd,
 } from "./focusDnd";
 
@@ -137,6 +139,22 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
  */
 export async function requestSessionAlertPermission(): Promise<boolean> {
   return (await requestNotificationPermission()) === "granted";
+}
+
+/**
+ * Android 14+ denies SCHEDULE_EXACT_ALARM by default, so the end-of-session
+ * alert silently degrades to an inexact alarm until the user allows "Alarms &
+ * reminders". Switching the alert on is the one moment that screen makes sense;
+ * once the grant is there this is a single read and does nothing.
+ */
+export async function ensureExactAlarmAccess(): Promise<void> {
+  if (!isAndroid()) return;
+  try {
+    if (await isExactAlarmGranted()) return;
+    await openExactAlarmSettings();
+  } catch {
+    /* best effort: the alert still fires, just not exactly on time */
+  }
 }
 
 /** Drops the pending end alarm (and any legacy plugin alert). Safe when none. */
