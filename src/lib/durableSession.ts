@@ -31,7 +31,7 @@ export interface DurableLiveSession {
   savedAtMs: number;
 }
 
-export type DurableSessionInput = Omit<DurableLiveSession, "savedAtMs" | "id">;
+export type DurableSessionInput = Omit<DurableLiveSession, "savedAtMs">;
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -57,10 +57,8 @@ export function writeDurableLiveSession(input: DurableSessionInput): void {
     ) {
       return;
     }
-    const previous = readDurableLiveSession();
     const value: DurableLiveSession = {
-      id: previous?.startMs === input.startMs && previous.userId === input.userId
-        ? previous.id : crypto.randomUUID(),
+      id: input.id,
       userId: input.userId,
       startMs: input.startMs,
       durationMs: input.durationMs,

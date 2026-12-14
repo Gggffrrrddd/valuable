@@ -79,6 +79,7 @@ export default function CompeteHelp({
           <button
             ref={closeRef}
             type="button"
+            data-android-back-close
             onClick={onClose}
             aria-label="Close help"
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-stone-500 transition hover:bg-white/[.06] hover:text-stone-200"

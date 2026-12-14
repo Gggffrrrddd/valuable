@@ -39,7 +39,7 @@ export default function LeafPicker({ selectedAsset, onSelect, onClose }: LeafPic
             <div className="text-[10px] font-bold uppercase tracking-[.22em] text-lime-300">Tree customization</div>
             <h3 className="mt-1 font-display text-xl font-extrabold text-stone-100">Choose a leaf</h3>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close leaf picker" className="rounded-full border border-white/10 p-2 text-stone-300 transition hover:bg-white/10">
+          <button type="button" data-android-back-close onClick={onClose} aria-label="Close leaf picker" className="rounded-full border border-white/10 p-2 text-stone-300 transition hover:bg-white/10">
             <X className="h-4 w-4" />
           </button>
         </div>

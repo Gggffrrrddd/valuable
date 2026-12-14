@@ -222,6 +222,7 @@ export default function SettingsSubjects() {
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
+                data-android-back-close
                 onClick={() => setRemoving(null)}
                 disabled={busy}
                 className="h-10 rounded-xl px-3 text-xs font-bold text-stone-400 hover:text-white"

@@ -282,7 +282,9 @@ export default function CompeteScreen() {
 
   // Live focus growth for the Compete tab while a timer runs in another tab.
   useEffect(() => {
-    const tick = () => setLiveFocusSeconds(readLiveFocusElapsedMs() / 1000);
+    const userId = session?.user.id;
+    if (!userId) return;
+    const tick = () => setLiveFocusSeconds(readLiveFocusElapsedMs(userId) / 1000);
     tick();
     const id = window.setInterval(tick, 1_000);
     const onVisible = () => {
@@ -293,7 +295,7 @@ export default function CompeteScreen() {
       window.clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, []);
+  }, [session?.user.id]);
 
   // One-time guided tour. The profile flag is authoritative; localStorage is
   // only a fallback for projects where the new migration has not run yet.

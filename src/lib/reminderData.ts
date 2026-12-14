@@ -64,8 +64,8 @@ function queuedSessionStarts(userId: string): SessionStart[] {
   return out;
 }
 
-function liveSessionStarts(now: number): SessionStart[] {
-  const marker = readLiveFocusMarker();
+function liveSessionStarts(userId: string, now: number): SessionStart[] {
+  const marker = readLiveFocusMarker(userId);
   if (!marker) return [];
   const endMs = marker.startMs + marker.pausedTotalMs + marker.durationMs;
   // Only a session that already ended counts as completed study time.
@@ -81,7 +81,7 @@ function readSessionStarts(userId: string, now = Date.now()): SessionStart[] {
   const all = [
     ...cachedSessionStarts(userId),
     ...queuedSessionStarts(userId),
-    ...liveSessionStarts(now),
+    ...liveSessionStarts(userId, now),
   ].filter((entry) => entry.ms <= now + 60_000);
   const seen = new Set<number>();
   const unique: SessionStart[] = [];

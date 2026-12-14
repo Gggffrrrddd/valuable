@@ -302,6 +302,7 @@ export default function SettingsFocus() {
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
+                data-android-back-close
                 onClick={cancelDnd}
                 disabled={busy}
                 className="h-10 rounded-xl px-3 text-xs font-bold text-stone-400 hover:text-white disabled:opacity-40"

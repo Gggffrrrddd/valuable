@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import { AuthProvider, useAuth } from "@/lib/auth";
+import { closeAndroidBackOverlay } from "@/lib/androidBackOverlay";
 import { initSystemBars, showExitHint } from "@/lib/systemBars";
 import { restoreAfterSession } from "@/lib/focusDnd";
 import { readDurableLiveSession, writeDurableLiveSession } from "@/lib/durableSession";
@@ -11,9 +12,10 @@ import {
   SESSION_PAUSED_AT_KEY,
   SESSION_PAUSED_TOTAL_KEY,
   SESSION_START_KEY,
+  SESSION_ID_KEY,
+  SESSION_OWNER_KEY,
   SESSION_SUBJECT_KEY,
   SESSION_PAINTING_KEY,
-  clearLiveFocus,
   syncLiveFocus,
 } from "@/lib/localSession";
 import { REMINDER_PREFS_EVENT } from "@/lib/reminderPrefs";
@@ -91,7 +93,8 @@ const SCREEN_STORAGE_KEY = "valuable-app-screen";
 const VALID_TABS: Tab[] = ["home", "stats", "compete", "friends"];
 
 function AppContent() {
-  const { session, profile, loading, passwordRecovery, signOut } = useAuth();
+  const { session, profile, loading, passwordRecovery, signOut, refreshProfile } = useAuth();
+  const userId = session?.user.id;
   const { config } = usePremiumConfig();
   const { isPremium } = useEntitlement();
   const [tab, setTab] = useState<Tab>(() => {
@@ -222,26 +225,30 @@ function AppContent() {
   // only home entries afterwards). Keys are cleared synchronously before the
   // async save, so a rapid double-back can never double-insert.
   useEffect(() => {
+    if (Capacitor.getPlatform() === "android") return;
     const onPopState = () => {
       if (screen === "timer") {
         // The live-session guard owns back while a session exists. On the
         // setup screen there is no guard, so return to the tab that opened it.
-        const live = readStoredSession();
+        const live = readStoredSession(userId);
         if (live && live.remainingMs > 0) return;
         setScreen("tab");
         return;
       }
-      const s = readStoredSession();
+      const s = readStoredSession(userId);
       if (s && s.remainingMs > 0) {
         const elapsedSeconds = Math.max(0, Math.round(s.elapsedMs / 1000));
-        clearSessionStorage();
-        breadcrumb("nav", "back-during-session saved", { elapsedSeconds });
-        handleSessionCompleteRef.current(
+        const navigate = handleSessionCompleteRef.current(
           elapsedSeconds,
           s.subjectTag,
           false,
           s.breakMinutes,
+          true,
+          { id: s.id, userId: s.userId, startedAtMs: s.startMs, endedAtMs: s.pausedAtMs ?? Date.now() },
         );
+        if (!navigate) return;
+        clearSessionStorage(s.userId, s.id);
+        navigate();
       } else {
         breadcrumb("nav", "back-to-home", {});
       }
@@ -255,8 +262,7 @@ function AppContent() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen]);
+  }, [screen, userId]);
 
   const lastExitBack = useRef(0);
   const previousTabs = useRef<Tab[]>([]);
@@ -293,19 +299,10 @@ function AppContent() {
     let disposed = false;
     let handle: { remove: () => Promise<void> } | undefined;
     void CapacitorApp.addListener("backButton", () => {
-      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'))
-        .filter((el) => el.getClientRects().length > 0);
-      const dialog = dialogs[dialogs.length - 1];
-      if (dialog) {
-        const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"));
-        const close = buttons.find((b) => /close|cancel|back|skip|keep going/i.test(`${b.getAttribute("aria-label") || ""} ${b.textContent || ""}`));
-        if (close) close.click();
-        else dialog.parentElement?.click();
-        return;
-      }
+      if (closeAndroidBackOverlay()) return;
       if (menuOpen) { setMenuOpen(false); return; }
       if (accountMenuOpen) { setAccountMenuOpen(false); return; }
-      if (readStoredSession()) {
+      if (readStoredSession(userId)) {
         if (screen === "table") {
           pendingSessionBack.current = true;
           setTableFromTimer(false);
@@ -332,7 +329,7 @@ function AppContent() {
       disposed = true;
       void handle?.remove();
     };
-  }, [screen, tab, menuOpen, accountMenuOpen]);
+  }, [screen, tab, menuOpen, accountMenuOpen, userId]);
 
   // History reconcile: exactly one slot above home. Entering a section
   // swaps the slot (replace); entering from home pushes it. Home collapses
@@ -360,16 +357,14 @@ function AppContent() {
 
   // Publish this user's presence while the app is foregrounded, so friends'
   // study tables can see them. Skips beats while the tab is hidden.
-  const userId = session?.user.id;
-
   // Record the last foreground observation even while the study table is open.
   useEffect(() => {
     if (Capacitor.getPlatform() !== "android" || !userId) return;
     const beat = () => {
       if (document.hidden) return;
-      const s = readStoredSession();
+      const s = readStoredSession(userId);
       if (!s) return;
-      writeDurableLiveSession({ userId, startMs: s.startMs, durationMs: s.durationMs,
+      writeDurableLiveSession({ id: s.id, userId, startMs: s.startMs, durationMs: s.durationMs,
         pausedAtMs: s.pausedAtMs, pausedTotalMs: s.pausedTotalMs,
         subjectTag: s.subjectTag, breakMinutes: s.breakMinutes,
         paintingIndex: readDurableLiveSession()?.paintingIndex });
@@ -393,16 +388,18 @@ function AppContent() {
    */
   const recoveredUserRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!Capacitor.isNativePlatform() || !userId) return;
+    if (!Capacitor.isNativePlatform() || !userId) {
+      recoveredUserRef.current = null;
+      return;
+    }
     if (recoveredUserRef.current === userId) return;
     recoveredUserRef.current = userId;
 
     // sessionStorage wins when it still has a session (reload, table return).
-    if (readStoredSession()) return;
+    if (readStoredSession(userId)) return;
 
     const durable = readDurableLiveSession();
     if (!durable) {
-      clearLiveFocus();
       return;
     }
 
@@ -414,13 +411,18 @@ function AppContent() {
         effectiveEnd - durable.startMs - durable.pausedTotalMs));
       const seconds = Math.floor(elapsed / 1000);
       if (seconds >= 10) {
-        enqueueSession({ id: durable.id, userId, subjectTag: durable.subjectTag,
-          durationSeconds: seconds, completedFully: elapsed >= durable.durationMs,
-          startedAt: new Date(durable.startMs).toISOString(),
-          endedAt: new Date(effectiveEnd).toISOString() });
+        try {
+          enqueueSession({ id: durable.id, userId, subjectTag: durable.subjectTag,
+            durationSeconds: seconds, completedFully: elapsed >= durable.durationMs,
+            startedAt: new Date(durable.startMs).toISOString(),
+            endedAt: new Date(Math.min(effectiveEnd, durable.startMs + durable.pausedTotalMs + durable.durationMs)).toISOString() });
+        } catch (error) {
+          console.error("Recovered session queue error:", error);
+          return;
+        }
         void flushSessionQueue(userId);
       }
-      clearSessionStorage();
+      clearSessionStorage(userId, durable.id);
       setScreen("tab");
       return;
     }
@@ -430,12 +432,11 @@ function AppContent() {
 
     if (durable.userId !== userId) {
       // Another account's session: never restore or save it for this user.
-      clearLiveFocus();
       return;
     }
 
     if (now - durable.startMs > 24 * 60 * 60 * 1000) {
-      clearSessionStorage();
+      clearSessionStorage(userId, durable.id);
       return;
     }
 
@@ -444,6 +445,8 @@ function AppContent() {
     // resumable. Only a running session can have ended while the app was gone.
     const paused = durable.pausedAtMs !== null;
     if (paused || now < endMs) {
+      sessionStorage.setItem(SESSION_ID_KEY, durable.id);
+      sessionStorage.setItem(SESSION_OWNER_KEY, userId);
       sessionStorage.setItem(SESSION_START_KEY, String(durable.startMs));
       sessionStorage.setItem(
         SESSION_DURATION_KEY,
@@ -468,7 +471,7 @@ function AppContent() {
           String(durable.paintingIndex),
         );
       }
-      syncLiveFocus();
+      syncLiveFocus(userId);
       breadcrumb("session", "recovered live session", {
         remainingSeconds: Math.round((endMs - now) / 1000),
       });
@@ -482,6 +485,7 @@ function AppContent() {
     if (saved) {
       try {
         enqueueSession({
+          id: durable.id,
           userId,
           subjectTag: durable.subjectTag,
           durationSeconds,
@@ -495,9 +499,10 @@ function AppContent() {
         breadcrumb("session", "recovered finished session", { durationSeconds });
       } catch (error) {
         console.error("Recovered session queue error:", error);
+        return;
       }
     }
-    clearSessionStorage();
+    clearSessionStorage(userId, durable.id);
     if (saved) {
       setBreakMinutes(durable.breakMinutes);
       setScreen("break");
@@ -547,7 +552,7 @@ function AppContent() {
     let disposed = false;
     let handle: { remove: () => Promise<void> } | null = null;
     void listenForReminderTaps(() => {
-      const live = readStoredSession();
+      const live = readStoredSession(userId);
       if (live && live.remainingMs > 0) return;
       setTab("home");
       setScreen("tab");
@@ -560,7 +565,7 @@ function AppContent() {
       disposed = true;
       void handle?.remove();
     };
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     if (!userId) return;
@@ -580,7 +585,7 @@ function AppContent() {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const reconcile = () => {
-      const live = readStoredSession();
+      const live = readStoredSession(userId);
       if (!live || live.remainingMs <= 0) void restoreAfterSession();
     };
     reconcile();
@@ -596,7 +601,7 @@ function AppContent() {
       disposed = true;
       void handle?.remove();
     };
-  }, []);
+  }, [userId]);
 
   // Offline-safe session queue: flush as soon as auth is ready (app
   // start), on reconnect, and whenever the app returns to the foreground.
@@ -652,8 +657,26 @@ function AppContent() {
     );
   }
 
-  if (passwordRecovery || !session || !profile) {
+  if (passwordRecovery || !session) {
     return <AuthScreen />;
+  }
+
+  if (!profile) {
+    if (Capacitor.getPlatform() !== "android") return <AuthScreen />;
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#090b0a] p-6 text-stone-200">
+        <div className="max-w-sm text-center">
+          <p className="text-lg font-semibold">Your profile could not load</p>
+          <p className="mt-2 text-sm text-stone-400">Check your connection and try again. Your sign-in is still active.</p>
+          <button className="mt-5 rounded-xl bg-lime-300 px-5 py-3 font-bold text-[#11130f]" onClick={() => void refreshProfile()}>
+            Try again
+          </button>
+          <button className="mt-3 block w-full p-3 text-sm text-stone-400" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
   }
 
   // Age gate: asked once, right after the first sign-in. Anyone under 13 stops
@@ -662,13 +685,13 @@ function AppContent() {
     return <AgeGate />;
   }
 
-  async function handleSessionComplete(
+  function handleSessionComplete(
     durationSeconds: number,
     subjectTag: string | null,
     completedFully: boolean,
     breakMins: number,
     delayNavigation: boolean = false,
-    times?: { startedAtMs: number; endedAtMs: number },
+    times?: { id: string; userId: string; startedAtMs: number; endedAtMs: number },
   ) {
     const doNavigate = () => {
       if (durationSeconds < 10 && !completedFully) {
@@ -683,7 +706,8 @@ function AppContent() {
       }
     };
 
-    if (!session || durationSeconds < 10) {
+    if (!session || !times || times.userId !== session.user.id) return null;
+    if (durationSeconds < 10) {
       if (!delayNavigation) doNavigate();
       return doNavigate;
     }
@@ -692,14 +716,15 @@ function AppContent() {
     // network call, so it survives being offline or force-closed.
     try {
       const entry = enqueueSession({
+        id: times.id,
         userId: session.user.id,
         subjectTag,
         durationSeconds,
         completedFully,
         // Real wall clock when the timer knows it (A3): a late save must not
         // record "now" as the end of a session that ended minutes ago.
-        startedAt: times ? new Date(times.startedAtMs).toISOString() : undefined,
-        endedAt: times ? new Date(times.endedAtMs).toISOString() : undefined,
+        startedAt: new Date(times.startedAtMs).toISOString(),
+        endedAt: new Date(times.endedAtMs).toISOString(),
       });
       breadcrumb("session", "focus_sessions queued", {
         durationSeconds,
@@ -712,6 +737,7 @@ function AppContent() {
         durationSeconds,
         completedFully,
       });
+      return null;
     }
 
     // Fire and forget: navigation must not wait for the network, and the
@@ -740,6 +766,7 @@ function AppContent() {
   if (screen === "timer") {
     return (
       <FocusTimer
+        key={userId}
         onComplete={handleSessionComplete}
         onBack={() => setScreen("tab")}
         onOpenSettings={openSettingsSubjects}
@@ -887,6 +914,7 @@ function AppContent() {
                     <button
                       aria-hidden
                       tabIndex={-1}
+                      data-android-back-close
                       onClick={() => setAccountMenuOpen(false)}
                       className="fixed inset-0 z-40 cursor-default bg-transparent"
                     />
@@ -956,6 +984,7 @@ function AppContent() {
                     <button
                       aria-hidden
                       tabIndex={-1}
+                      data-android-back-close
                       onClick={() => setMenuOpen(false)}
                       className="fixed inset-0 z-40 cursor-default bg-transparent"
                     />
@@ -1057,6 +1086,7 @@ function AppContent() {
                   </div>
                 </div>
                 <FocusTimer
+                  key={userId}
                   onComplete={handleSessionComplete}
                   onOpenSettings={openSettingsSubjects}
                   onOpenStudyTable={() => {

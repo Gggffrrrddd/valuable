@@ -218,6 +218,7 @@ export default function CharacterPicker({
         <div className="relative px-5 pb-5 pt-6 sm:px-7">
           <button
             type="button"
+            data-android-back-close
             onClick={onDismiss}
             disabled={saving}
             className="icon-button absolute right-3 top-3 h-9 w-9 disabled:opacity-40"
@@ -287,7 +288,8 @@ export default function CharacterPicker({
           <div className="mt-5 flex items-center gap-2.5">
             <button
               type="button"
-              onClick={onDismiss}
+              data-android-back-close
+            onClick={onDismiss}
               disabled={saving}
               className="rounded-xl px-3 py-2.5 text-xs font-bold text-stone-500 transition hover:text-stone-200 disabled:opacity-50"
             >

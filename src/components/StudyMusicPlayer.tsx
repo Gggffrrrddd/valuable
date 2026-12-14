@@ -216,6 +216,7 @@ export default function StudyMusicPlayer() {
               </h3>
             </div>
             <button
+              data-android-back-close
               onClick={() => setOpen(false)}
               className="rounded-lg p-1 text-stone-500 transition hover:bg-white/10 hover:text-white"
             >
@@ -463,6 +464,7 @@ export default function StudyMusicPlayer() {
                 Choose audio file
               </button>
               <button
+                data-android-back-close
                 onClick={() => setPickTarget(null)}
                 className="rounded-xl border border-white/10 px-4 py-2.5 text-xs font-bold text-stone-300 transition hover:bg-white/5"
               >

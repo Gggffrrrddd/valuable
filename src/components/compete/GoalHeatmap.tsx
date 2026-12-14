@@ -533,6 +533,7 @@ export default function GoalHeatmap({
           }}
         >
           <div className="text-[10px] font-bold uppercase tracking-[.18em] text-stone-500">
+            <button type="button" hidden tabIndex={-1} data-android-back-close onClick={hideTip} />
             {fmtDay.format(parseDay(tip.date))}
           </div>
           <div className="mt-1.5 flex items-baseline justify-between">

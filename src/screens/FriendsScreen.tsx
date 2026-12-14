@@ -1086,6 +1086,7 @@ export default function FriendsScreen({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    data-android-back-close
                     onClick={() => setSeatSheetOpen(false)}
                     disabled={seatSaving}
                     className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-bold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
@@ -1140,6 +1141,7 @@ export default function FriendsScreen({
             </p>
             <div className="mt-4 flex gap-2">
               <button
+                data-android-back-close
                 onClick={() => setRemoveTarget(null)}
                 disabled={removing}
                 className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-bold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"

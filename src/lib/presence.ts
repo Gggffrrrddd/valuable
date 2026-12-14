@@ -15,7 +15,7 @@ export type CirclePresenceStatus = 'offline' | 'online-idle' | 'focusing' | 'pau
 export const PRESENCE_ONLINE_WINDOW_MS = 45_000;
 export const PRESENCE_HEARTBEAT_MS = 20_000;
 
-interface PresenceRow {
+export interface PresenceRow {
   user_id: string;
   session_state: 'idle' | 'focusing' | 'paused';
   session_started_at: string | null;
@@ -40,12 +40,10 @@ export function derivePresenceStatus(row: PresenceRow, nowMs: number = Date.now(
 }
 
 /**
- * Reads the current presence status for the given users. Returns {} (everyone
- * offline) when the table is missing or the read fails, so the table screen
- * still renders.
+ * Reads presence timestamps so the caller can expire cached rows even on failure.
  */
-export async function fetchCirclePresence(userIds: string[]): Promise<Record<string, CirclePresenceStatus>> {
-  if (userIds.length === 0) return {};
+export async function fetchCirclePresence(userIds: string[]): Promise<PresenceRow[] | null> {
+  if (userIds.length === 0) return [];
   try {
     const { data, error } = await supabase
       .from('circle_presence')
@@ -53,16 +51,12 @@ export async function fetchCirclePresence(userIds: string[]): Promise<Record<str
       .in('user_id', userIds);
     if (error) {
       warnUnavailable('fetch', error.message);
-      return {};
+      return null;
     }
-    const statuses: Record<string, CirclePresenceStatus> = {};
-    for (const row of (data || []) as PresenceRow[]) {
-      statuses[row.user_id] = derivePresenceStatus(row);
-    }
-    return statuses;
+    return (data || []) as PresenceRow[];
   } catch (e) {
     warnUnavailable('fetch', e instanceof Error ? e.message : String(e));
-    return {};
+    return null;
   }
 }
 
@@ -95,7 +89,7 @@ export async function publishPresence(userId: string, snapshot: LocalFocusSnapsh
 export function startPresenceHeartbeat(userId: string): () => void {
   const beat = () => {
     if (document.hidden) return;
-    void publishPresence(userId, readLocalFocusSnapshot());
+    void publishPresence(userId, readLocalFocusSnapshot(userId));
   };
 
   beat();

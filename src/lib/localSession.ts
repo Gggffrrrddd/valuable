@@ -7,7 +7,11 @@
  * (FocusTimer imports them from here).
  */
 
+import { readDurableLiveSession } from './durableSession';
+
 export const SESSION_START_KEY = 'valuable-session-start';
+export const SESSION_ID_KEY = 'valuable-session-id';
+export const SESSION_OWNER_KEY = 'valuable-session-owner';
 export const SESSION_DURATION_KEY = 'valuable-session-duration';
 export const SESSION_PAUSED_AT_KEY = 'valuable-session-paused-at';
 export const SESSION_PAUSED_TOTAL_KEY = 'valuable-session-paused-total';
@@ -28,16 +32,28 @@ export interface LocalFocusSnapshot {
   sessionStartedAt: string | null;
 }
 
-export function readLocalFocusState(): LocalFocusState {
-  const startRaw = sessionStorage.getItem(SESSION_START_KEY);
-  if (!startRaw) return 'idle';
+export function readLiveSessionId(userId?: string): string | null {
+  if (!userId || !sessionStorage.getItem(SESSION_START_KEY)) return null;
+  const owner = sessionStorage.getItem(SESSION_OWNER_KEY);
+  if (owner === userId) return sessionStorage.getItem(SESSION_ID_KEY);
+  if (owner) return null;
+  // Older live keys have no owner. Adopt them only with a matching mirror.
+  const mirror = readDurableLiveSession();
+  if (mirror?.userId !== userId || mirror.startMs !== Number(sessionStorage.getItem(SESSION_START_KEY))) return null;
+  sessionStorage.setItem(SESSION_ID_KEY, mirror.id);
+  sessionStorage.setItem(SESSION_OWNER_KEY, userId);
+  return mirror.id;
+}
+
+export function readLocalFocusState(userId?: string): LocalFocusState {
+  if (!readLiveSessionId(userId)) return 'idle';
   const pausedAtRaw = sessionStorage.getItem(SESSION_PAUSED_AT_KEY);
   if (pausedAtRaw) return 'paused';
   return 'focusing';
 }
 
-export function readLocalFocusSnapshot(): LocalFocusSnapshot {
-  const state = readLocalFocusState();
+export function readLocalFocusSnapshot(userId: string): LocalFocusSnapshot {
+  const state = readLocalFocusState(userId);
   if (state === 'idle') return { state, sessionStartedAt: null };
   const startMs = Number(sessionStorage.getItem(SESSION_START_KEY));
   return {
@@ -54,6 +70,8 @@ export function readLocalFocusSnapshot(): LocalFocusSnapshot {
 export const LIVE_FOCUS_KEY = 'valuable-live-focus';
 
 export interface LiveFocusMarker {
+  id: string;
+  userId: string;
   startMs: number;
   durationMs: number;
   pausedAtMs: number | null;
@@ -61,8 +79,10 @@ export interface LiveFocusMarker {
 }
 
 /** Mirror the current sessionStorage timer state for other tabs. */
-export function syncLiveFocus(): void {
+export function syncLiveFocus(userId?: string): void {
   try {
+    const id = readLiveSessionId(userId);
+    if (!userId || !id) return;
     const startMs = Number(sessionStorage.getItem(SESSION_START_KEY));
     const durationMs = Number(sessionStorage.getItem(SESSION_DURATION_KEY) ?? 0) * 1000;
     if (!Number.isFinite(startMs) || startMs <= 0 || !Number.isFinite(durationMs) || durationMs <= 0) {
@@ -71,6 +91,8 @@ export function syncLiveFocus(): void {
     }
     const pausedAtRaw = sessionStorage.getItem(SESSION_PAUSED_AT_KEY);
     const marker: LiveFocusMarker = {
+      id,
+      userId,
       startMs,
       durationMs,
       pausedAtMs: pausedAtRaw ? Number(pausedAtRaw) : null,
@@ -82,8 +104,9 @@ export function syncLiveFocus(): void {
   }
 }
 
-export function clearLiveFocus(): void {
+export function clearLiveFocus(userId: string, id: string): void {
   try {
+    if (readLiveFocusMarker(userId)?.id !== id) return;
     localStorage.removeItem(LIVE_FOCUS_KEY);
   } catch {
     /* non-fatal */
@@ -95,14 +118,16 @@ export function clearLiveFocus(): void {
  * planning reads it so a session that already finished (but whose app was
  * killed before the save) still counts as "studied today".
  */
-export function readLiveFocusMarker(): LiveFocusMarker | null {
+export function readLiveFocusMarker(userId: string): LiveFocusMarker | null {
   try {
     const raw = localStorage.getItem(LIVE_FOCUS_KEY);
     if (!raw) return null;
     const marker = JSON.parse(raw) as LiveFocusMarker;
-    if (!marker || !Number.isFinite(marker.startMs) || marker.startMs <= 0) return null;
+    if (!marker || marker.userId !== userId || !Number.isFinite(marker.startMs) || marker.startMs <= 0) return null;
     if (!Number.isFinite(marker.durationMs) || marker.durationMs <= 0) return null;
     return {
+      id: marker.id,
+      userId,
       startMs: marker.startMs,
       durationMs: marker.durationMs,
       pausedAtMs:
@@ -120,19 +145,10 @@ export function readLiveFocusMarker(): LiveFocusMarker | null {
 }
 
 /** Elapsed focus milliseconds for a live session, or 0 when none is running. */
-export function readLiveFocusElapsedMs(now = Date.now()): number {
+export function readLiveFocusElapsedMs(userId: string, now = Date.now()): number {
   try {
-    const raw = localStorage.getItem(LIVE_FOCUS_KEY);
-    if (!raw) return 0;
-    const marker = JSON.parse(raw) as LiveFocusMarker;
-    if (
-      !Number.isFinite(marker.startMs) ||
-      !Number.isFinite(marker.durationMs) ||
-      marker.startMs <= 0 ||
-      marker.durationMs <= 0
-    ) {
-      return 0;
-    }
+    const marker = readLiveFocusMarker(userId);
+    if (!marker) return 0;
     // A session that crossed midnight should not leak into today's tree.
     if (new Date(marker.startMs).toDateString() !== new Date(now).toDateString()) return 0;
     const pausedNow = marker.pausedAtMs ? Math.max(0, now - marker.pausedAtMs) : 0;

@@ -37,10 +37,6 @@ if (supabaseUrl && supabaseAnonKey) {
  * Capacitor marks every platform it runs on (web included) on window.Capacitor,
  * so the guard only arms when that bridge is absent, i.e. in a plain browser.
  */
-interface SessionWithSource {
-  __authEventSource?: 'user' | 'programmatic';
-}
-
 function isPlainBrowser(): boolean {
   const capacitor = (
     globalThis as unknown as { Capacitor?: unknown }
@@ -51,7 +47,7 @@ function isPlainBrowser(): boolean {
 export function guardWebSignOut(
   auth: SupabaseClient['auth'],
   isUserSignInPending: () => boolean,
-): void {
+): (() => void) | undefined {
   if (!isPlainBrowser()) return;
 
   // Armed by a sign-out, cleared only by the next user-initiated sign-in.
@@ -59,7 +55,8 @@ export function guardWebSignOut(
   // Our own local sign-out re-emits SIGNED_OUT; it must not re-arm anything.
   let localSignOutInFlight = false;
 
-  auth.onAuthStateChange((event, session) => {
+  let active = true;
+  const { data: { subscription } } = auth.onAuthStateChange((event) => {
     if (event === 'SIGNED_OUT') {
       if (!localSignOutInFlight) storageRecoveryBlocked = true;
       return;
@@ -70,8 +67,7 @@ export function guardWebSignOut(
     // Only a sign-in the user just made leaves the blocked state.
     if (
       event === 'SIGNED_IN' &&
-      isUserSignInPending() &&
-      (session as SessionWithSource | null)?.__authEventSource === 'user'
+      isUserSignInPending()
     ) {
       storageRecoveryBlocked = false;
       return;
@@ -80,14 +76,21 @@ export function guardWebSignOut(
     if (event === 'SIGNED_IN') {
       // Recovered from storage or from the URL — drop it again, locally.
       localSignOutInFlight = true;
-      void auth
-        .signOut({ scope: 'local' })
-        .catch(() => undefined)
-        .finally(() => {
+      window.setTimeout(() => {
+        if (!active || !storageRecoveryBlocked) {
           localSignOutInFlight = false;
-        });
+          return;
+        }
+        void auth.signOut({ scope: 'local' })
+          .catch(() => undefined)
+          .finally(() => { localSignOutInFlight = false; });
+      }, 0);
     }
   });
+  return () => {
+    active = false;
+    subscription.unsubscribe();
+  };
 }
 
 export const supabase = client as unknown as SupabaseClient;

@@ -61,6 +61,7 @@ export default function LegalDocOverlay() {
       <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3">
         <button
           type="button"
+          data-android-back-close
           onClick={requestClose}
           className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[.16em] text-stone-400 transition hover:text-stone-100"
         >

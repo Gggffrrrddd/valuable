@@ -79,7 +79,7 @@ interface QueueError {
   status?: number;
 }
 
-function createId(): string {
+export function createSessionId(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === "function") return c.randomUUID();
   // WebViews without crypto.randomUUID: RFC 4122 v4 fallback.
@@ -175,7 +175,7 @@ export function enqueueSession(input: SessionQueueInput): QueuedSession {
       ? requestedStart
       : Math.max(0, endedMs - Math.max(0, input.durationSeconds) * 1000);
   const entry: QueuedSession = {
-    id: input.id ?? createId(),
+    id: input.id ?? createSessionId(),
     userId: input.userId,
     subjectTag: input.subjectTag,
     startedAt: new Date(startedMs).toISOString(),
@@ -190,9 +190,15 @@ export function enqueueSession(input: SessionQueueInput): QueuedSession {
     tz: normalizeTz(input.tz ?? deviceTimeZone()),
   };
   const entries = readQueue();
-  if (!entries.some((item) => item.id === entry.id)) entries.push(entry);
-  writeQueue(entries);
-  return entry;
+  const existing = entries.find((item) => item.id === entry.id);
+  if (existing && existing.userId !== entry.userId) {
+    throw new Error("This focus session belongs to another account.");
+  }
+  if (!existing) entries.push(entry);
+  // Callers may clear the live record only when this write succeeds.
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+  memoryQueue = [];
+  return existing ?? entry;
 }
 
 function retryDelay(attempts: number): number {
@@ -219,7 +225,7 @@ function isPermanentFailure(error: QueueError): boolean {
   return /row-level security|violates .*constraint|permission denied|invalid input/i.test(message);
 }
 
-let inFlight: Promise<FlushResult> | null = null;
+let inFlight: { userId: string; result: Promise<FlushResult> } | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let retryUserId: string | null = null;
 
@@ -243,8 +249,14 @@ async function runFlush(userId: string): Promise<FlushResult> {
     .filter((entry) => entry.userId === userId && !entry.failed && entry.nextAttemptAt <= now)
     .sort((a, b) => a.queuedAt - b.queuedAt);
 
+  const isCurrentOwner = async () => {
+    const { data } = await supabase.auth.getSession();
+    return data.session?.user.id === userId;
+  };
+
   // Oldest first, one at a time, so one bad row never blocks the batch.
   for (const entry of due) {
+    if (!(await isCurrentOwner())) break;
     let error: QueueError | null = null;
     try {
       // The timezone column is optional: if the migration has not been run,
@@ -280,6 +292,7 @@ async function runFlush(userId: string): Promise<FlushResult> {
       continue;
     }
 
+    if (!(await isCurrentOwner())) break;
     const message = error.message ?? "Unknown error";
     if (isPermanentFailure(error)) {
       stored.failed = true;
@@ -309,7 +322,7 @@ async function runFlush(userId: string): Promise<FlushResult> {
       }),
     );
   }
-  if (result.pending > 0) scheduleRetry(userId);
+  if (result.pending > 0 && await isCurrentOwner()) scheduleRetry(userId);
   return result;
 }
 
@@ -320,16 +333,20 @@ async function runFlush(userId: string): Promise<FlushResult> {
  */
 export async function flushSessionQueue(userId: string): Promise<FlushResult> {
   if (!userId || !supabaseConfigured) return { synced: 0, pending: 0, failed: 0 };
-  if (inFlight) return inFlight;
+  if (inFlight?.userId === userId) return inFlight.result;
+  if (inFlight) {
+    await inFlight.result;
+    return flushSessionQueue(userId);
+  }
   const run = runFlush(userId)
     .catch((error) => {
       console.error("Session queue flush failed:", error);
       return { synced: 0, pending: 0, failed: 0 };
     })
     .finally(() => {
-      if (inFlight === run) inFlight = null;
+      if (inFlight?.result === run) inFlight = null;
     });
-  inFlight = run;
+  inFlight = { userId, result: run };
   return run;
 }
 

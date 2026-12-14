@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { RefObject } from 'react';
 import { JR_STAGE_H, JR_STAGE_W, useJarStaged } from './JarStage';
 import type { FocusVisualProps } from './types';
 
@@ -74,9 +74,6 @@ const SHEEN_Y1 = -149.4;
 const SHEEN_X2 = 1216.4;
 const SHEEN_Y2 = 917.4;
 
-/** Cloud-rain artwork bottom edge in scene coordinates (940 * 0.6 + 5). */
-const ARTWORK_BOTTOM = 569;
-
 /** Fade the cloud over the first few scene px at the left edge (mobile
  *  stage only) so its thin wisp is not stretched into the letterbox as a
  *  long horizontal line, and does not end abruptly at the stage edge. */
@@ -85,14 +82,10 @@ const CLOUD_LEFT_FADE = 10;
 const CLOUD_LOCAL_X = -CLOUD_RAIN.x / CLOUD_RAIN.scale;
 const CLOUD_LOCAL_FADE = CLOUD_LEFT_FADE / CLOUD_RAIN.scale;
 
-/** Rain feel — mostly vertical streaks, gentle fall, minimal sway. */
-const RAIN = {
-  density: 260,
-  speed: 0.85,
-  length: 1.25,
-  opacity: 0.9,
-  wind: 0.18,
-};
+const DROPS_PER_SECOND = 68;
+const MAX_DROPS = 250;
+const MAX_SPLASHES = 35;
+const RAIN_DRAW_SCALE = 0.75;
 
 /** Cloud underside per rain lane (scene y of the lowest cloud pixel), sampled
  *  from cloud-rain.png. Rain now starts at the cloud bottom and only inside
@@ -104,7 +97,7 @@ const CLOUD_UNDERSIDES = [
 const CLOUD_RAIN_X0 = CLOUD_RAIN.x;
 const CLOUD_RAIN_X1 = CLOUD_RAIN.x + 1672 * CLOUD_RAIN.scale;
 
-const RAIN_OFFSET = { x: 40, y: -323 };
+const RAIN_X_OFFSET = 40;
 const FLOOR_Y = 884;
 const JAR_EXTENT_FALLBACK = { left: -57, right: 899 };
 /** Even horizontal lanes so drops never clump into one side or column. */
@@ -121,9 +114,6 @@ const FISH = [
 type FishConfig = (typeof FISH)[number];
 type MaskRow = { left: number; right: number } | null;
 type FishMotion = { x: number; y: number; duration: number; facing: -1 | 1; tilt: number };
-type FallingRain = { id: number; x: number; y: number; fall: number; duration: number; length: number; width: number; drift: number; kind: 'jar' | 'floor'; landX: number; landY: number };
-type JarSplash = { id: number; x: number; y: number; duration: number; scale: number };
-
 function randomBetween(min: number, max: number) {
   return min + Math.random() * (max - min);
 }
@@ -258,23 +248,188 @@ const keyframes = `
   @keyframes jar-ripple { to { stroke-dashoffset: -48; } }
   @keyframes jar-current { from { transform: translateX(-28px); opacity: .08; } to { transform: translateX(32px); opacity: .2; } }
   @keyframes jar-fish-bob { from { transform: translateY(-4px); } to { transform: translateY(4px); } }
-  @keyframes jar-rain-fall {
-    0% { transform: translate(var(--x), var(--y)); opacity: 0; }
-    10% { opacity: .6; }
-    22% { opacity: 1; }
-    90% { opacity: 1; }
-    100% { transform: translate(calc(var(--x) + var(--wind)), calc(var(--y) + var(--fall))); opacity: 0; }
-  }
-  @keyframes jar-splash {
-    0% { transform: scale(.3); opacity: 0; }
-    22% { transform: scale(1); opacity: .6; }
-    100% { transform: scale(1.9); opacity: 0; }
-  }
   @keyframes jar-floor-sheen {
     0%, 100% { opacity: .05; }
     50% { opacity: .1; }
   }
 `;
+
+const RAIN_BOUNDS = { x: 28, y: 155, width: 1020, height: 790 };
+const SPLASH_BOUNDS = { x: RAIN_BOUNDS.x, y: WATER_TOP - 10, width: RAIN_BOUNDS.width, height: WATER_BASE - WATER_TOP + 20 };
+
+type RainBounds = typeof RAIN_BOUNDS;
+type RainDrop = {
+  x: number;
+  y: number;
+  landY: number;
+  drift: number;
+  length: number;
+  width: number;
+  age: number;
+  duration: number;
+  hitsWater: boolean;
+};
+type RainSplash = { x: number; y: number; age: number; duration: number; scale: number };
+
+function createRainSprite(): HTMLCanvasElement | null {
+  const sprite = document.createElement('canvas');
+  sprite.width = 24;
+  sprite.height = 96;
+  const ctx = sprite.getContext('2d');
+  if (!ctx) return null;
+  const gradient = ctx.createLinearGradient(0, 0, 0, 96);
+  gradient.addColorStop(0, 'rgba(234,250,255,0)');
+  gradient.addColorStop(0.15, 'rgba(234,250,255,.21)');
+  gradient.addColorStop(0.5, 'rgba(217,244,255,.25)');
+  gradient.addColorStop(0.85, 'rgba(234,250,255,.21)');
+  gradient.addColorStop(1, 'rgba(234,250,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.moveTo(12, 0);
+  ctx.bezierCurveTo(14, 30, 24, 50, 24, 84);
+  ctx.bezierCurveTo(24, 100, 0, 100, 0, 84);
+  ctx.bezierCurveTo(0, 50, 10, 30, 12, 0);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(234,250,255,.35)';
+  ctx.beginPath();
+  ctx.ellipse(9, 60, 4, 9, 0, 0, Math.PI * 2);
+  ctx.fill();
+  return sprite;
+}
+
+function JarRain({ waterY, jarExtent, waterMaskId }: {
+  waterY: RefObject<number>;
+  jarExtent: RefObject<{ left: number; right: number }>;
+  waterMaskId: string;
+}) {
+  const rainRef = useRef<HTMLCanvasElement>(null);
+  const splashesRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const rain = rainRef.current?.getContext('2d');
+    const splash = splashesRef.current?.getContext('2d');
+    const sprite = createRainSprite();
+    if (!rain || !splash || !sprite) return;
+
+    function prepare(ctx: CanvasRenderingContext2D, bounds: RainBounds) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      const scaleX = ctx.canvas.width / bounds.width;
+      const scaleY = ctx.canvas.height / bounds.height;
+      ctx.setTransform(scaleX, 0, 0, scaleY, -bounds.x * scaleX, -bounds.y * scaleY);
+    }
+
+    const drops: RainDrop[] = [];
+    const splashes: RainSplash[] = [];
+    let lane = 0;
+    let spawnBudget = 0;
+    let frame = 0;
+    let previousTime: number | undefined;
+
+    function emit() {
+      const laneWidth = (CLOUD_RAIN_X1 - CLOUD_RAIN_X0) / RAIN_LANES;
+      const sampledX = CLOUD_RAIN_X0 + laneWidth * lane + randomBetween(laneWidth * 0.18, laneWidth * 0.82);
+      const y = CLOUD_UNDERSIDES[lane] + randomBetween(2, 8);
+      lane = (lane + 1) % RAIN_LANES;
+      const extent = jarExtent.current ?? JAR_EXTENT_FALLBACK;
+      const hitsWater = sampledX >= extent.left && sampledX <= extent.right;
+      const heavy = Math.random() < 0.34;
+      drops.push({
+        x: sampledX + RAIN_X_OFFSET,
+        y,
+        landY: hitsWater ? waterY.current ?? WATER_BASE : FLOOR_Y,
+        drift: randomBetween(-0.9, 0.9),
+        duration: randomBetween(2.2, 3.2) / 0.85,
+        length: (heavy ? randomBetween(26, 42) : randomBetween(14, 26)) * 1.25,
+        width: (heavy ? randomBetween(1.6, 2.2) : randomBetween(0.9, 1.4)) * 1.25,
+        age: 0,
+        hitsWater,
+      });
+    }
+
+    const draw = (now: number) => {
+      // Drop excess elapsed time on a slow frame so it cannot trigger a burst.
+      const dt = previousTime === undefined ? 0 : Math.min((now - previousTime) / 1000, 0.05);
+      previousTime = now;
+      spawnBudget += dt * DROPS_PER_SECOND;
+      const count = Math.floor(spawnBudget);
+      spawnBudget -= count;
+      for (let i = 0; i < count && drops.length < MAX_DROPS; i += 1) emit();
+
+      prepare(rain, RAIN_BOUNDS);
+      for (let i = drops.length - 1; i >= 0; i -= 1) {
+        const drop = drops[i];
+        drop.age += dt;
+        const t = drop.age / drop.duration;
+        if (t >= 1) {
+          drops[i] = drops[drops.length - 1];
+          drops.pop();
+          if (drop.hitsWater && splashes.length < MAX_SPLASHES) {
+            splashes.push({ x: drop.x, y: drop.landY, age: 0, duration: randomBetween(0.5, 0.72), scale: randomBetween(0.8, 1.5) });
+          }
+          continue;
+        }
+        const x = drop.x + drop.drift * t;
+        const y = drop.y + (drop.landY - drop.y) * t;
+        rain.globalAlpha = Math.min(1, t / 0.22, (1 - t) / 0.1);
+        rain.drawImage(sprite, x - drop.width / 2, y, drop.width, drop.length);
+      }
+
+      prepare(splash, SPLASH_BOUNDS);
+      for (let i = splashes.length - 1; i >= 0; i -= 1) {
+        const ring = splashes[i];
+        ring.age += dt;
+        const t = ring.age / ring.duration;
+        if (t >= 1) {
+          splashes[i] = splashes[splashes.length - 1];
+          splashes.pop();
+          continue;
+        }
+        const size = (0.3 + 1.6 * t) * ring.scale;
+        splash.globalAlpha = 0.6 * Math.min(t / 0.22, (1 - t) / 0.78);
+        splash.beginPath();
+        splash.ellipse(ring.x, ring.y, 9 * size, 3 * size, 0, 0, 2 * Math.PI);
+        splash.strokeStyle = 'rgba(217,244,255,.7)';
+        splash.lineWidth = 1.3;
+        splash.stroke();
+        splash.beginPath();
+        splash.ellipse(ring.x, ring.y, 4 * size, 1.6 * size, 0, 0, 2 * Math.PI);
+        splash.fillStyle = 'rgba(234,250,255,.5)';
+        splash.fill();
+      }
+      frame = requestAnimationFrame(draw);
+    };
+
+    const syncVisibility = () => {
+      cancelAnimationFrame(frame);
+      previousTime = undefined;
+      if (!document.hidden) frame = requestAnimationFrame(draw);
+    };
+    document.addEventListener('visibilitychange', syncVisibility);
+    syncVisibility();
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', syncVisibility);
+    };
+  }, [jarExtent, waterY]);
+
+  const canvas = (ref: RefObject<HTMLCanvasElement>, bounds: RainBounds) => (
+    <foreignObject {...bounds} pointerEvents="none">
+      <canvas
+        ref={ref}
+        width={Math.round(bounds.width * RAIN_DRAW_SCALE)}
+        height={Math.round(bounds.height * RAIN_DRAW_SCALE)}
+        style={{ display: 'block', width: '100%', height: '100%' }}
+      />
+    </foreignObject>
+  );
+  return (
+    <>
+      {canvas(rainRef, RAIN_BOUNDS)}
+      <g mask={`url(#${waterMaskId})`}>{canvas(splashesRef, SPLASH_BOUNDS)}</g>
+    </>
+  );
+}
 
 export default function JarVisual({ progress, running = false }: FocusVisualProps) {
   const value = Math.max(0, Math.min(1, progress));
@@ -283,7 +438,6 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
   const svgId = useId().replace(/:/g, '');
   const waterMaskId = `jar-water-alpha-mask-${svgId}`;
   const waterGradientId = `jar-water-depth-${svgId}`;
-  const rainGradientId = `jar-rain-${svgId}`;
   const floorGradientId = `jar-floor-${svgId}`;
   const edgeFadeLId = `jar-efl-${svgId}`;
   const edgeFadeRId = `jar-efr-${svgId}`;
@@ -307,14 +461,10 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
     : measuredViewport;
   const sheenGradientId = `jar-sheen-${svgId}`;
   const [maskRows, setMaskRows] = useState<MaskRow[]>([]);
-  const [rains, setRains] = useState<FallingRain[]>([]);
-  const [jarSplashes, setJarSplashes] = useState<JarSplash[]>([]);
-  const nextRainId = useRef(0);
   const waterY = WATER_BASE - value * (WATER_BASE - WATER_TOP);
   const waterYRef = useRef(waterY);
   waterYRef.current = waterY;
   const jarExtentRef = useRef(JAR_EXTENT_FALLBACK);
-  const rainLaneCursor = useRef(0);
 
   // Viewport source (compact): the `.mob-sim` STAGE itself — always a
   // definite, transform-independent box, immune to inner wrapper CSS
@@ -389,65 +539,6 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
     };
   }, []);
 
-  // Dense, constant rainfall while the session runs: several drops per tick, so
-  // the sky is always full of streaks rather than a single visible line.
-  useEffect(() => {
-    if (reducedMotion || !running) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-
-    const emitOne = () => {
-      const extent = jarExtentRef.current;
-      // Walk only the cloud footprint, one lane at a time, so every drop
-      // starts under an actual cloud instead of in empty sky.
-      const laneWidth = (CLOUD_RAIN_X1 - CLOUD_RAIN_X0) / RAIN_LANES;
-      const lane = rainLaneCursor.current % RAIN_LANES;
-      rainLaneCursor.current += 1;
-      const x = CLOUD_RAIN_X0 + laneWidth * lane + randomBetween(laneWidth * 0.18, laneWidth * 0.82);
-      const toJar = x >= extent.left && x <= extent.right;
-      // Visual start = drop.y + RAIN_OFFSET.y, so this lands exactly on the
-      // cloud's underside for that lane.
-      const y = CLOUD_UNDERSIDES[lane] - RAIN_OFFSET.y + randomBetween(2, 8);
-      const landY = toJar ? waterYRef.current : FLOOR_Y;
-      // Account for the group offset so the drop's final position lands exactly
-      // on the floor / water surface: final = y + RAIN_OFFSET.y + fall.
-      const fall = Math.max(60, landY - (y + RAIN_OFFSET.y));
-      const heavy = Math.random() < 0.34;
-      const id = nextRainId.current;
-      nextRainId.current += 1;
-      return {
-        id,
-        x,
-        y,
-        fall,
-        duration: randomBetween(2.2, 3.2) / RAIN.speed,
-        length: (heavy ? randomBetween(26, 42) : randomBetween(14, 26)) * RAIN.length,
-        width: (heavy ? randomBetween(1.6, 2.2) : randomBetween(0.9, 1.4)) * RAIN.length,
-        drift: randomBetween(-5, 5) * RAIN.wind,
-        kind: (toJar ? 'jar' : 'floor') as 'jar' | 'floor',
-        landX: x,
-        landY,
-      };
-    };
-
-    const emitBurst = () => {
-      const count = 3 + Math.floor(Math.random() * 4);
-      setRains((current) => [...current.slice(-RAIN.density), ...Array.from({ length: count }, emitOne)]);
-    };
-
-    const schedule = () => {
-      if (cancelled) return;
-      timer = setTimeout(() => {
-        emitBurst();
-        schedule();
-      }, randomBetween(40, 90));
-    };
-    schedule();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [reducedMotion, running]);
 
   useEffect(() => {
     let cancelled = false;
@@ -516,7 +607,7 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
   // images) is built once and reused by reference. React bails out of a
   // subtree whose element identity is unchanged, so a rain drop ending or the
   // 1s timer tick no longer re-reconciles this ~90-node static layer. The rain
-  // path below is untouched: same state, same emitters, same keyframes.
+  // layer draws independently of the rest of the scene.
   const staticDefs = useMemo(
     () => (
       <>
@@ -529,14 +620,6 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
             <stop offset=".48" stopColor="#6bafa0" stopOpacity=".6" />
             <stop offset=".84" stopColor="#4a9b8e" stopOpacity=".65" />
             <stop offset="1" stopColor="#3c867c" stopOpacity=".55" />
-          </linearGradient>
-          {/* Soft, translucent rain streak — fades at both tips like the ripples. */}
-          <linearGradient id={rainGradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#eafaff" stopOpacity="0" />
-            <stop offset=".15" stopColor="#eafaff" stopOpacity=".5" />
-            <stop offset=".5" stopColor="#d9f4ff" stopOpacity=".6" />
-            <stop offset=".85" stopColor="#eafaff" stopOpacity=".5" />
-            <stop offset="1" stopColor="#eafaff" stopOpacity="0" />
           </linearGradient>
           <linearGradient id={floorGradientId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="#cfe9f6" stopOpacity="0" />
@@ -612,7 +695,7 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
       </>
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [waterMaskId, waterGradientId, rainGradientId, floorGradientId, edgeFadeLId, edgeFadeRId, edgeFadeTId, edgeFadeBId, edgeFadeMaskId, cloudEdgeMaskId, cloudLeftFadeId, sheenGradientId],
+    [waterMaskId, waterGradientId, floorGradientId, edgeFadeLId, edgeFadeRId, edgeFadeTId, edgeFadeBId, edgeFadeMaskId, cloudEdgeMaskId, cloudLeftFadeId, sheenGradientId],
   );
   const staticScene = useMemo(
     () => (
@@ -664,82 +747,6 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [staged, edgeFadeMaskId, cloudEdgeMaskId],
   );
-  // Perf: same treatment for the animated layer. The once-a-second timer tick
-  // re-renders this component (the water level moves with it), which used to
-  // walk every live drop and splash node again once a second — the work that
-  // stalled the rain on phones. The element is rebuilt only when the two lists
-  // actually change, so a tick that changes nothing bails out of this subtree.
-  // State, emitters, geometry, keyframes, order and masks are unchanged.
-  const rainLayer = useMemo(
-    () => (
-      <>
-          {/* Dense animated rainfall beneath the artwork, offset hardcoded. */}
-          <g transform={`translate(${RAIN_OFFSET.x} ${RAIN_OFFSET.y})`}>
-            {rains.map((drop) => (
-              <g
-                key={drop.id}
-                style={{
-                  '--x': `${drop.x}px`,
-                  '--y': `${drop.y}px`,
-                  '--fall': `${drop.fall}px`,
-                  '--wind': `${drop.drift}px`,
-                  animation: `jar-rain-fall ${drop.duration}s linear forwards`,
-                } as CSSProperties}
-                onAnimationEnd={() => {
-                  setRains((current) => current.filter((r) => r.id !== drop.id));
-                  if (drop.kind !== 'jar') return;
-                  const splashId = nextRainId.current;
-                  nextRainId.current += 1;
-                  const splashX = drop.landX + RAIN_OFFSET.x;
-                  setJarSplashes((current) => [...current.slice(-34), { id: splashId, x: splashX, y: drop.landY, duration: randomBetween(.5, .72), scale: randomBetween(.8, 1.5) }]);
-                }}
-              >
-                <g>
-                  {/* Geometric drop: sharp point at the top, wide rounded base
-                      that tapers smoothly — exact bubble palette. */}
-                  <path
-                    d={
-                      drop.length > drop.width
-                        ? `M 0 0 C ${drop.width * 0.1} ${drop.length * 0.32} ${drop.width / 2} ${drop.length * 0.52} ${drop.width / 2} ${drop.length - drop.width / 2} A ${drop.width / 2} ${drop.width / 2} 0 0 1 ${-drop.width / 2} ${drop.length - drop.width / 2} C ${-drop.width / 2} ${drop.length * 0.52} ${-drop.width * 0.1} ${drop.length * 0.32} 0 0 Z`
-                        : `M 0 0 C ${drop.width * 0.4} ${drop.length * 0.4} ${drop.width / 2} ${drop.length * 0.6} 0 ${drop.length} C ${-drop.width / 2} ${drop.length * 0.6} ${-drop.width * 0.4} ${drop.length * 0.4} 0 0 Z`
-                    }
-                    fill={`url(#${rainGradientId})`}
-                    opacity=".42"
-                  />
-                  <ellipse
-                    cx={-drop.width * 0.12}
-                    cy={drop.length * 0.62}
-                    rx={Math.max(0.3, drop.width * 0.16)}
-                    ry={Math.max(1.2, drop.length * 0.09)}
-                    fill="#eafaff"
-                    opacity=".35"
-                  />
-                </g>
-              </g>
-            ))}
-          </g>
-
-          {/* Splashes where drops meet the jar's surface. */}
-          <g mask={`url(#${waterMaskId})`}>
-            {jarSplashes.map((splash) => (
-              <g key={splash.id} style={{ transform: `translate(${splash.x}px, ${splash.y}px)` }}>
-                <g
-                  style={{ animation: `jar-splash ${splash.duration}s ease-out forwards`, transformOrigin: 'center', transformBox: 'fill-box', scale: splash.scale }}
-                  onAnimationEnd={() => setJarSplashes((current) => current.filter((s) => s.id !== splash.id))}
-                >
-                  <ellipse cx="0" cy="0" rx="9" ry="3" fill="none" stroke="#d9f4ff" strokeWidth="1.3" opacity=".7" />
-                  <ellipse cx="0" cy="0" rx="4" ry="1.6" fill="#eafaff" opacity=".5" />
-                </g>
-              </g>
-            ))}
-          </g>
-      </>
-    ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rains, jarSplashes],
-  );
-
-
   return (
     <div
       ref={containerRef}
@@ -770,7 +777,9 @@ export default function JarVisual({ progress, running = false }: FocusVisualProp
               colour instead of into the session background. */}
           {staticScene}
 
-          {rainLayer}
+          {running && !reducedMotion && (
+            <JarRain waterY={waterYRef} jarExtent={jarExtentRef} waterMaskId={waterMaskId} />
+          )}
 
           {/* Calibrated silhouette: only the reveal rect's top edge rises. */}
           <g mask={`url(#${waterMaskId})`}>

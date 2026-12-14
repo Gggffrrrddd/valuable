@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Session } from "@supabase/supabase-js";
+import { Capacitor } from "@capacitor/core";
 import {
   guardWebSignOut,
   supabase,
@@ -116,13 +117,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [passwordRecovery, setPasswordRecovery] = useState(false);
   const currentUserIdRef = useRef<string | null>(null);
+  const accountGeneration = useRef(0);
 
   async function loadProfile(userId: string) {
+    const generation = accountGeneration.current;
+    if (currentUserIdRef.current !== userId) return null;
     const { data, error } = await supabase
       .from("profiles")
       .select("*")
       .eq("id", userId)
       .maybeSingle();
+    if (generation !== accountGeneration.current) return null;
     if (error) {
       // Offline: the signed-in identity stays readable from this user's cache.
       // Any other failure (auth, RLS) keeps the current behaviour.
@@ -134,6 +139,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
       console.error("Profile load error:", error.message);
+      return null;
+    }
+    // A transient empty response must not turn an authenticated Android user
+    // into an apparent sign-out during the periodic profile refresh.
+    if (!data && Capacitor.getPlatform() === "android") {
+      console.warn("Profile is temporarily unavailable");
       return null;
     }
     setProfile(data as Profile | null);
@@ -152,84 +163,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data.session);
-      currentUserIdRef.current = data.session?.user?.id ?? null;
-      if (data.session) {
-        cleanAuthUrl();
-        loadProfile(data.session.user.id).finally(() => {
-          if (mounted) setLoading(false);
-        });
-      } else {
-        setLoading(false);
-      }
-    });
-
     // Drops any session that a storage/URL recovery pass brought back after a
     // sign-out, so a signed-out tab cannot sign itself back in.
-    guardWebSignOut(supabase.auth, () => pendingUserSignIn);
+    const unguard = guardWebSignOut(supabase.auth, () => pendingUserSignIn);
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, sess) => {
       if (!mounted) return;
-      if (event === "PASSWORD_RECOVERY") {
-        setPasswordRecovery(true);
-        setSession(sess);
-        return;
-      }
-      if (event === "TOKEN_REFRESHED") {
-        setSession(sess);
-        return;
-      }
-      if (
-        event !== "INITIAL_SESSION" &&
-        event !== "SIGNED_IN" &&
-        event !== "SIGNED_OUT"
-      ) {
-        setSession(sess);
-        return;
-      }
-      if (event === "SIGNED_IN" && sess) {
-        cleanAuthUrl();
-        const incomingUserId = sess.user?.id ?? null;
-        if (
-          currentUserIdRef.current &&
-          currentUserIdRef.current === incomingUserId
-        ) {
-          setSession(sess);
-          return;
-        }
+      const incomingUserId = sess?.user.id ?? null;
+      const changed = currentUserIdRef.current !== incomingUserId;
+      if (changed) {
         currentUserIdRef.current = incomingUserId;
-        setSession(sess);
-        setLoading(true);
-        (async () => {
-          await loadProfile(sess.user.id);
-          if (mounted) setLoading(false);
-        })();
+        accountGeneration.current += 1;
+        setProfile(null);
+      }
+      if (event === "PASSWORD_RECOVERY") setPasswordRecovery(true);
+      if (event === "SIGNED_OUT") setPasswordRecovery(false);
+      if (sess && (event === "SIGNED_IN" || event === "INITIAL_SESSION")) cleanAuthUrl();
+      setSession(sess);
+      if (!incomingUserId) {
+        setLoading(false);
         return;
       }
-      if (event === "INITIAL_SESSION" && sess) {
-        currentUserIdRef.current = sess.user?.id ?? null;
-      }
-      if (event === "SIGNED_OUT") {
-        currentUserIdRef.current = null;
-      }
-      setSession(sess);
-      if (sess) {
-        setLoading(true);
-        (async () => {
-          await loadProfile(sess.user.id);
-          if (mounted) setLoading(false);
-        })();
-      } else {
-        setProfile(null);
-        setLoading(false);
-      }
+      if (!changed) return;
+
+      setLoading(true);
+      const generation = accountGeneration.current;
+      // Leave the auth callback before issuing a query that needs its session lock.
+      window.setTimeout(() => {
+        if (!mounted || generation !== accountGeneration.current) return;
+        void loadProfile(incomingUserId)
+          .catch((error) => console.error("Profile load failed:", error))
+          .finally(() => {
+            if (mounted && generation === accountGeneration.current) setLoading(false);
+          });
+      }, 0);
     });
 
     return () => {
       mounted = false;
+      accountGeneration.current += 1;
+      currentUserIdRef.current = null;
       sub.subscription.unsubscribe();
+      unguard?.();
     };
   }, []);
 
@@ -410,9 +385,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function signOut() {
     const userId = session?.user?.id ?? currentUserIdRef.current;
     try {
-      await supabase.auth.signOut();
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
     } catch (error) {
       console.warn("Sign out request failed:", error);
+      window.alert("Could not sign out. Please try again.");
+      return;
     }
     // Android: drop the native Google session so the account picker returns
     // next time. Fire-and-forget; it never blocks or fails the sign-out.
@@ -420,7 +398,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Cached screens belong to this user only. The focus-session queue keeps
     // its own key and is deliberately left alone.
     clearUserCache(userId);
-    setProfile(null);
   }
 
   async function refreshProfile() {
@@ -459,7 +436,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         session,
-        profile,
+        profile: profile?.id === session?.user.id ? profile : null,
         loading,
         passwordRecovery,
         continueWithGoogle,

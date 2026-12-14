@@ -1,5 +1,5 @@
-﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
+﻿import { useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, useFrame } from '@react-three/fiber';
 import {
   AdditiveBlending,
   BackSide,
@@ -722,83 +722,14 @@ function LoadingSun() {
   return null;
 }
 
-/* Mirrors the exact media query that applies the generic rotated stage
-   (index.css `.mob-sim.mob-sim`). Desktop never matches → zero-touch. */
-const SOLAR_LOCKED_MEDIA = '(pointer: coarse) and (orientation: portrait) and (max-width: 1023.5px)';
-
-function isSolarLockedContext(): boolean {
-  try {
-    return window.matchMedia(SOLAR_LOCKED_MEDIA).matches;
-  } catch {
-    return false;
-  }
-}
-
-interface SolarSizeApi {
-  setSize: ((w: number, h: number) => void) | null;
-  camera: unknown;
-  size: { width: number; height: number } | null;
-}
-
-/* Inside-Canvas bridge: stashes the R3F store setters for the parent's
-   pre-paint force effect. Layout effect (not passive) so the stash exists
-   before the parent's layout effect on the very first commit. */
-function SolarSizeBridge({ apiRef }: { apiRef: { current: SolarSizeApi } }) {
-  const setSize = useThree((s) => s.setSize);
-  const camera = useThree((s) => s.camera);
-  const size = useThree((s) => s.size);
-  useLayoutEffect(() => {
-    apiRef.current = { setSize, camera, size: { width: size.width, height: size.height } };
-  });
-  return null;
-}
+// The Web timer can rotate the stage via CSS. Measure the layout box before
+// that transform so Fiber owns one consistent canvas and camera size.
+const SOLAR_RESIZE = { offsetSize: true };
 
 /* Background galaxy placement (tuned via temporary panel, now hardcoded).
    Module-level so the memoized Canvas element never sees new identities. */
 const SOLAR_GAL_LEFT: GalaxyPlacement = { x: -21.5, y: -8, z: -32, size: 14, opacity: 0.31 };
 const SOLAR_GAL_CENTER: GalaxyPlacement = { x: 10, y: -10.5, z: -45, size: 20, opacity: 0.33 };
-
-interface SolarSizeShare {
-  expected: { w: number; h: number; aspect: number } | null;
-  canvas: HTMLCanvasElement | null;
-  onFirstGoodFrame: (() => void) | null;
-}
-
-/* PART 2 safety net (locked mobile context only): takes over R3F's frame
-   render at priority 1 and SKIPS frames whose camera aspect or backing
-   buffer don't match the forced landscape size. A dropped frame is
-   imperceptible; a wrong-aspect frame is not. Desktop: expected stays null
-   → plain render every frame (identical to auto-render). */
-function SolarRenderGate({ shareRef }: { shareRef: { current: SolarSizeShare } }) {
-  const skipCountRef = useRef(0);
-  const wasSkippingRef = useRef(false);
-  useFrame(({ gl, scene, camera }) => {
-    const exp = shareRef.current.expected;
-    if (!exp) {
-      gl.render(scene, camera);
-      return;
-    }
-    let c = shareRef.current.canvas;
-    if (!c || !c.isConnected) {
-      c = document.querySelector('#solar-system-canvas-wrap canvas') as HTMLCanvasElement | null;
-      shareRef.current.canvas = c;
-    }
-    const cam = camera as unknown as { aspect?: number };
-    const aspectOk = typeof cam.aspect === 'number' && Math.abs(cam.aspect - exp.aspect) < 0.02;
-    const backingOk = !c || c.width >= c.height;
-    if (aspectOk && backingOk) {
-      wasSkippingRef.current = false;
-      skipCountRef.current = 0;
-      gl.render(scene, camera);
-      // First confirmed-correct painted frame → lift the mount cover (once).
-      shareRef.current.onFirstGoodFrame?.();
-      return;
-    }
-    skipCountRef.current += 1;
-    wasSkippingRef.current = true;
-  }, 1);
-  return null;
-}
 
 export default function SolarSystemVisual({ progress, running = false, depth = 0.5 }: FocusVisualProps & { depth?: number }) {
   const reducedMotion = useReducedMotion();
@@ -818,69 +749,8 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
   // pixel-identical to before. Static per page load.
   const lowQ = useMemo(() => getDeviceQuality() === 'low', []);
 
-  const [loop, setLoop] = useState(true);
-  // Stable ref for the mobile-only size fix (layout-dims measurement).
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  // Stashed R3F store setters (filled by SolarSizeBridge inside Canvas).
-  const sizeApiRef = useRef<SolarSizeApi>({ setSize: null, camera: null, size: null });
-  // Forced-size record for the render gate (written by forceSolarSize).
-  const sizeShareRef = useRef<SolarSizeShare>({ expected: null, canvas: null, onFirstGoodFrame: null });
+  const [loop, setLoop] = useState(() => typeof document === 'undefined' || !document.hidden);
 
-  // Mount cover (mobile locked context only): opaque until the first
-  // confirmed-correct frame, then smooth fade — once, mount only.
-  const [coverMounted, setCoverMounted] = useState(() => {
-    try {
-      return isSolarLockedContext();
-    } catch {
-      return false;
-    }
-  });
-  const [coverLifted, setCoverLifted] = useState(false);
-  const coverTimerRef = useRef(0);
-  // Ref-stable: only refs + stable setState, so the mount-captured instance
-  // stays valid forever.
-  const liftCover = () => {
-    sizeShareRef.current.onFirstGoodFrame = null;
-    setCoverLifted(true);
-    window.clearTimeout(coverTimerRef.current);
-    coverTimerRef.current = window.setTimeout(() => setCoverMounted(false), 250);
-  };
-
-  // Mobile-only pre-paint force: single authoritative source
-  // (wrapper clientWidth/clientHeight). No timers, no retries.
-  const forceSolarSize = (src: string): boolean => {
-    const el = wrapRef.current;
-    const api = sizeApiRef.current;
-    if (!el || !api.setSize) return false;
-    const w = el.clientWidth;
-    const h = el.clientHeight;
-    if (w < 1 || h < 1 || w <= h) return false; // locked stage is landscape
-    api.setSize(w, h);
-    sizeShareRef.current.expected = { w, h, aspect: w / h };
-    const cam = api.camera as unknown as { aspect?: number; updateProjectionMatrix?: () => void } | null;
-    if (cam && typeof cam.aspect === 'number') {
-      cam.aspect = w / h;
-      cam.updateProjectionMatrix?.();
-    }
-    return true;
-  };
-
-  // Runs after EVERY commit (child CanvasImpl's configure first, then this),
-  // always BEFORE paint — a wrong frame can never reach the screen.
-  // Desktop: gate fails → zero-touch.
-  useLayoutEffect(() => {
-    if (window.innerWidth >= 1024) return;
-    if (!isSolarLockedContext()) return;
-    const el = wrapRef.current;
-    const api = sizeApiRef.current;
-    if (!el || !api.setSize || !api.size) return;
-    const w = el.clientWidth;
-    const h = el.clientHeight;
-    if (w < 1 || h < 1 || w <= h) return;
-    if (Math.round(api.size.width) !== w || Math.round(api.size.height) !== h) {
-      forceSolarSize('commit');
-    }
-  });
   // CameraRig multiplies the base position by this factor every frame — the
   // Canvas camera must start pre-corrected, otherwise the first frame renders
   // uncorrected and the whole scene visibly jumps once ("shift at start").
@@ -889,37 +759,6 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
     const onVis = () => setLoop(!document.hidden);
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, []);
-
-  // Resize/orientation re-force (covers RO refires that don't re-render
-  // the parent) + gate-confirmed cover lift wiring.
-  useEffect(() => {
-    if (window.innerWidth >= 1024) return;
-    const onResize = () => {
-      if (!isSolarLockedContext()) {
-        liftCover();
-        return;
-      }
-      forceSolarSize('resize');
-    };
-    const onOrient = () => {
-      if (!isSolarLockedContext()) {
-        liftCover();
-        return;
-      }
-      forceSolarSize('orientationchange');
-    };
-    // Gate-confirmed first good frame lifts the mount cover (once).
-    sizeShareRef.current.onFirstGoodFrame = liftCover;
-    window.addEventListener('resize', onResize);
-    window.addEventListener('orientationchange', onOrient);
-    return () => {
-      sizeShareRef.current.onFirstGoodFrame = null;
-      window.clearTimeout(coverTimerRef.current);
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onOrient);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const { texture: sunTex, error: sunError, isLoading: sunLoading } = useTextureLoader(TEX.sun);
@@ -1006,18 +845,6 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
     [glowCool, glowHot],
   );
 
-  if (firstError) {
-    return (
-      <ModelVisualFallback
-        visualLabel="Solar System"
-        reason={firstError}
-        progress={value}
-        running={running}
-        duration={0}
-      />
-    );
-  }
-
   const ready =
     !sunLoading &&
     !mercuryLoading &&
@@ -1046,10 +873,7 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
     !!uranusTex &&
     !!neptuneTex;
 
-  // PART 1 isolation: the SAME Canvas element object across timer ticks, so
-  // R3F's dep-less configure effect never re-runs with the stale rotated
-  // bbox (React bails out on identical element references — no memo import
-  // needed). Deps change only on texture load / ready flip / visibility.
+  // Progress is read from refs by the scene, so timer ticks keep Canvas stable.
   const canvasEl = useMemo(() => {
     const mapsByKey: Record<string, Texture | null> = {
       mercury: mercuryTex,
@@ -1065,6 +889,7 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
       <Canvas
         camera={{ position: [0, 8.5 * camK, 13 * camK], fov: 40, near: 0.1, far: 120 }}
         dpr={lowQ ? [1, 1] : [1, 1.75]}
+        resize={SOLAR_RESIZE}
         frameloop={loop ? 'always' : 'never'}
         gl={{ antialias: !lowQ, alpha: true, powerPreference: 'high-performance' }}
         onCreated={({ gl }) => {
@@ -1072,8 +897,6 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
         }}
         style={{ position: 'absolute', inset: 0 }}
       >
-        <SolarSizeBridge apiRef={sizeApiRef} />
-        <SolarRenderGate shareRef={sizeShareRef} />
         <ambientLight intensity={0.38} color="#8fa8d8" />
         {galaxyWhirlpoolTex && galaxyAndromedaTex ? (
           <FarBackgroundGalaxies
@@ -1131,8 +954,20 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
     ready, loop, camK, reducedMotion, glowCool, glowHot, lowQ,
   ]);
 
+  if (firstError) {
+    return (
+      <ModelVisualFallback
+        visualLabel="Solar System"
+        reason={firstError}
+        progress={value}
+        running={running}
+        duration={0}
+      />
+    );
+  }
+
   return (
-    <div id="solar-system-canvas-wrap" ref={wrapRef} className="relative h-full w-full overflow-hidden bg-black">
+    <div id="solar-system-canvas-wrap" className="relative h-full w-full overflow-hidden bg-black">
       {canvasEl}
       <div
         className="pointer-events-none absolute inset-0"
@@ -1142,15 +977,6 @@ export default function SolarSystemVisual({ progress, running = false, depth = 0
             'radial-gradient(ellipse at center, transparent 62%, rgba(0,0,0,.35) 85%, rgba(0,0,0,1) 100%)',
         }}
       />
-      {/* Mount cover (mobile locked only): hides the one-time mount
-          wrong-frame until the gate confirms a correct frame, then fades. */}
-      {coverMounted && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10 bg-[#090b0a] transition-opacity duration-200"
-          style={{ opacity: coverLifted ? 0 : 1 }}
-        />
-      )}
     </div>
   );
 }

@@ -203,6 +203,7 @@ export default function SettingsScreen({ onBack }: SettingsScreenProps) {
                     </button>
                     <button
                       type="button"
+                      data-android-back-close
                       onClick={() => {
                         setConfirming(false);
                         setTyped("");

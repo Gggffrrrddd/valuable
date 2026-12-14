@@ -239,6 +239,7 @@ export default function CompeteTour({
           </div>
           <button
             type="button"
+            data-android-back-close
             onClick={onClose}
             aria-label="Skip tour"
             className="flex h-6 w-6 items-center justify-center rounded-full text-stone-500 transition hover:bg-white/[.06] hover:text-stone-200"
@@ -257,6 +258,7 @@ export default function CompeteTour({
         <div className="mt-4 flex items-center justify-between gap-3">
           <button
             type="button"
+            data-android-back-close
             onClick={onClose}
             className="text-[11px] font-semibold text-stone-500 transition hover:text-stone-300"
           >

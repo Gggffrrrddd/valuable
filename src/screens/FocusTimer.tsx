@@ -62,6 +62,9 @@ import {
 } from "@/components/focus-visuals/types";
 import {
   SESSION_START_KEY,
+  SESSION_ID_KEY,
+  SESSION_OWNER_KEY,
+  readLiveSessionId,
   SESSION_DURATION_KEY,
   SESSION_PAUSED_AT_KEY,
   SESSION_PAUSED_TOTAL_KEY,
@@ -78,6 +81,8 @@ import {
   writeDurableLiveSession,
 } from "@/lib/durableSession";
 
+import { createSessionId } from "@/lib/sessionQueue";
+
 interface FocusTimerProps {
   onComplete: (
     durationSeconds: number,
@@ -85,8 +90,8 @@ interface FocusTimerProps {
     completedFully: boolean,
     breakMinutes: number,
     delayNavigation?: boolean,
-    times?: { startedAtMs: number; endedAtMs: number },
-  ) => Promise<() => void> | void;
+    times?: { id: string; userId: string; startedAtMs: number; endedAtMs: number },
+  ) => (() => void) | null;
   /** Peek at the study table mid-session. The wall-clock timer keeps running; visuals rehydrate on return. */
   onOpenStudyTable?: () => void;
   /** Opens Settings scrolled to the subjects section. */
@@ -100,6 +105,8 @@ type Phase = "config" | "focus" | "paused" | "completing";
 const VISUAL_STORAGE_KEY = "valuable-focus-visual";
 
 interface StoredSession {
+  id: string;
+  userId: string;
   startMs: number;
   durationMs: number;
   pausedAtMs: number | null;
@@ -111,7 +118,9 @@ interface StoredSession {
   elapsedMs: number;
 }
 
-export function readStoredSession(): StoredSession | null {
+export function readStoredSession(userId?: string): StoredSession | null {
+  const id = readLiveSessionId(userId);
+  if (!id || !userId) return null;
   const startRaw = sessionStorage.getItem(SESSION_START_KEY);
   if (!startRaw) return null;
   const startMs = Number(startRaw);
@@ -139,6 +148,8 @@ export function readStoredSession(): StoredSession | null {
   const elapsedMs = Math.max(0, now - startMs - pausedMs);
   const remainingMs = Math.max(0, durationMs - elapsedMs);
   return {
+    id,
+    userId,
     startMs,
     durationMs,
     pausedAtMs,
@@ -154,9 +165,13 @@ export function readStoredSession(): StoredSession | null {
   };
 }
 
-export function clearSessionStorage() {
-  clearLiveFocus();
-  clearDurableLiveSession();
+export function clearSessionStorage(userId: string, id: string) {
+  const durable = readDurableLiveSession();
+  if (durable?.userId === userId && durable.id === id) clearDurableLiveSession();
+  clearLiveFocus(userId, id);
+  if (readLiveSessionId(userId) !== id) return;
+  sessionStorage.removeItem(SESSION_ID_KEY);
+  sessionStorage.removeItem(SESSION_OWNER_KEY);
   sessionStorage.removeItem(SESSION_START_KEY);
   sessionStorage.removeItem(SESSION_DURATION_KEY);
   sessionStorage.removeItem(SESSION_PAUSED_AT_KEY);
@@ -208,6 +223,7 @@ export default function FocusTimer({
   onOpenSettings,
 }: FocusTimerProps) {
   const { session } = useAuth();
+  const userId = session?.user.id;
   const { config } = usePremiumConfig();
   const { isPremium } = useEntitlement();
   const [preset, setPreset] = useState<TimerPreset>(TIMER_PRESETS[0]);
@@ -219,10 +235,10 @@ export default function FocusTimer({
   const [subjectOptions, setSubjectOptions] = useState<string[]>([]);
   const [subjectInfoOpen, setSubjectInfoOpen] = useState(false);
   useEffect(() => {
-    if (!session) return;
+    if (!userId) return;
     let cancelled = false;
     const load = () => {
-      fetchUserSubjects(session.user.id)
+      fetchUserSubjects(userId)
         .then((rows) => {
           if (cancelled) return;
           const names = rows.filter((s) => !s.archived_at).map((s) => s.name);
@@ -239,22 +255,23 @@ export default function FocusTimer({
       cancelled = true;
       window.removeEventListener(SUBJECTS_CHANGED_EVENT, load);
     };
-  }, [session]);
+  }, [userId]);
 
   const [phase, setPhase] = useState<Phase>(() => {
-    const s = readStoredSession();
+    const s = readStoredSession(userId);
     if (!s) return "config";
-    return s.remainingMs <= 0 ? "completing" : s.paused ? "paused" : "focus";
+    return s.paused && s.remainingMs > 0 ? "paused" : "focus";
   });
   const [secondsLeft, setSecondsLeft] = useState(() => {
-    const s = readStoredSession();
+    const s = readStoredSession(userId);
     return s ? Math.ceil(s.remainingMs / 1000) : 25 * 60;
   });
   const [activeDurationSeconds, setActiveDurationSeconds] = useState(() => {
-    const s = readStoredSession();
+    const s = readStoredSession(userId);
     return s ? s.durationMs / 1000 : 0;
   });
   const [showQuitConfirm, setShowQuitConfirm] = useState(false);
+  const [quitSaveError, setQuitSaveError] = useState(false);
   const SOLAR_DEPTH = 0.2;
   const [minimalMode, setMinimalMode] = useState(() => {
     try {
@@ -305,7 +322,7 @@ export default function FocusTimer({
     const syncAlarm = (active: boolean) => {
       appActiveRef.current = active;
       if (phaseRef.current !== "focus") return;
-      const s = readStoredSession();
+      const s = readStoredSession(userId);
       if (!s) return;
       const endsAtMs = s.startMs + s.durationMs + s.pausedTotalMs;
       if (active) {
@@ -333,7 +350,7 @@ export default function FocusTimer({
       cancelled = true;
       void handle?.remove();
     };
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     if (phase === "focus") {
@@ -341,7 +358,7 @@ export default function FocusTimer({
       void enableForSession();
       // Arm the native end alarm only when the app is already in the
       // background; in front, the timer itself finishes the session.
-      const s = readStoredSession();
+      const s = readStoredSession(userId);
       if (s && !appActiveRef.current) {
         const endsAtMs = s.startMs + s.durationMs + s.pausedTotalMs;
         void scheduleSessionEndAlert(endsAtMs);
@@ -358,7 +375,7 @@ export default function FocusTimer({
         void cancelEnd();
       }
     }
-  }, [phase]);
+  }, [phase, userId]);
 
   // Backgrounding the app is NOT an exit: the session keeps running, so DND
   // and the pending alert must survive it. Only a real unload (reload, kill)
@@ -528,8 +545,7 @@ export default function FocusTimer({
 
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const completionRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sessionSubjectRef = useRef<string | null>(null);
-  const sessionBreakRef = useRef(MIN_BREAK_MINUTES);
+  const resumeAfterQuitRef = useRef(false);
   const bootHandledRef = useRef(false);
 
   const focusMinutes = clampFocusMinutes(
@@ -554,11 +570,11 @@ export default function FocusTimer({
    * keys stay the single source of truth while the WebView is alive.
    */
   const persistDurableLiveSession = useCallback(() => {
-    const s = readStoredSession();
-    const uid = session?.user.id;
-    if (!s || !uid) return;
+    const s = readStoredSession(userId);
+    if (!s) return;
     writeDurableLiveSession({
-      userId: uid,
+      id: s.id,
+      userId: s.userId,
       startMs: s.startMs,
       durationMs: s.durationMs,
       pausedAtMs: s.pausedAtMs,
@@ -569,13 +585,26 @@ export default function FocusTimer({
       // Falls back to the mirror's own value when no session is running yet.
       paintingIndex: readPinnedPainting() ?? readDurableLiveSession()?.paintingIndex ?? null,
     });
-  }, [session]);
+  }, [userId]);
 
   const completionStartedRef = useRef(false);
+  const nextSaveAttemptRef = useRef(0);
 
-  const completeSession = useCallback(async () => {
+  const completeSession = useCallback(() => {
     // Two triggers can race (the 1 s interval and the boot effect): one save.
-    if (completionStartedRef.current) return;
+    if (completionStartedRef.current || Date.now() < nextSaveAttemptRef.current) return;
+    const s = readStoredSession(userId);
+    if (!s) return;
+    const navFn = onComplete(s.durationMs / 1000, s.subjectTag, true, s.breakMinutes, true, {
+      id: s.id,
+      userId: s.userId,
+      startedAtMs: s.startMs,
+      endedAtMs: s.startMs + s.pausedTotalMs + s.durationMs,
+    });
+    if (!navFn) {
+      nextSaveAttemptRef.current = Date.now() + 5000;
+      return;
+    }
     completionStartedRef.current = true;
     if (intervalRef.current) {
       clearInterval(intervalRef.current);
@@ -583,29 +612,8 @@ export default function FocusTimer({
     }
     setPhase("completing");
 
-    const s = readStoredSession();
-    const duration = s ? s.durationMs / 1000 : totalFocusSeconds;
-    // Real end = start + paused time + duration, not "the moment we noticed".
-    const times = s
-      ? {
-          startedAtMs: s.startMs,
-          endedAtMs: s.startMs + s.pausedTotalMs + s.durationMs,
-        }
-      : undefined;
-    clearSessionStorage();
-
-    // Save first, navigate second. The old code saved inside a 1300 ms timeout
-    // that an unmount could cancel — that is the loss window this closes. The
-    // delay now only holds the navigation/visual finale.
-    const navFn = await onComplete(
-      duration,
-      sessionSubjectRef.current,
-      true,
-      sessionBreakRef.current,
-      true,
-      times,
-    );
-    if (navFn) navigateToNextScreenRef.current = navFn;
+    clearSessionStorage(s.userId, s.id);
+    navigateToNextScreenRef.current = navFn;
 
     if (visualTheme === "butterfly") {
       // Butterfly finale owns navigation; navFn runs when it finishes.
@@ -615,15 +623,13 @@ export default function FocusTimer({
     completionRef.current = setTimeout(() => {
       navigateToNextScreenRef.current?.();
     }, 1300);
-  }, [onComplete, totalFocusSeconds, visualTheme]);
+  }, [onComplete, userId, visualTheme]);
 
   useEffect(() => {
     if (bootHandledRef.current) return;
     bootHandledRef.current = true;
-    const s = readStoredSession();
+    const s = readStoredSession(userId);
     if (!s) return;
-    sessionSubjectRef.current = s.subjectTag;
-    sessionBreakRef.current = s.breakMinutes;
     setActiveDurationSeconds(s.durationMs / 1000);
     // Covers a session started on an older build (no mirror yet) so the next
     // kill can still recover it.
@@ -634,7 +640,7 @@ export default function FocusTimer({
       // Resumed live session (reload/table return) — trap back like a start.
       pushTimerHistory();
     }
-  }, [completeSession, persistDurableLiveSession]);
+  }, [completeSession, persistDurableLiveSession, userId]);
 
   useEffect(() => {
     if (phase === "config") setSecondsLeft(totalFocusSeconds);
@@ -643,7 +649,7 @@ export default function FocusTimer({
   useEffect(() => {
     if (phase === "focus") {
       intervalRef.current = setInterval(() => {
-        const s = readStoredSession();
+        const s = readStoredSession(userId);
         if (!s) return;
         setSecondsLeft(Math.ceil(s.remainingMs / 1000));
         if (s.remainingMs <= 0) {
@@ -657,7 +663,7 @@ export default function FocusTimer({
         if (intervalRef.current) clearInterval(intervalRef.current);
       };
     }
-  }, [phase, completeSession]);
+  }, [phase, completeSession, userId]);
 
   useEffect(
     () => () => {
@@ -680,15 +686,18 @@ export default function FocusTimer({
   }
 
   function handleStart() {
-    sessionSubjectRef.current = subjectTag || null;
-    sessionBreakRef.current = breakMinutes;
+    if (!userId) return;
+    sessionStorage.setItem(SESSION_ID_KEY, createSessionId());
+    sessionStorage.setItem(SESSION_OWNER_KEY, userId);
+    completionStartedRef.current = false;
+    nextSaveAttemptRef.current = 0;
     sessionStorage.setItem(SESSION_START_KEY, String(Date.now()));
     sessionStorage.setItem(SESSION_DURATION_KEY, String(totalFocusSeconds));
     sessionStorage.removeItem(SESSION_PAUSED_AT_KEY);
     sessionStorage.setItem(SESSION_PAUSED_TOTAL_KEY, "0");
     sessionStorage.setItem(SESSION_SUBJECT_KEY, subjectTag || "");
     sessionStorage.setItem(SESSION_BREAK_KEY, String(breakMinutes));
-    syncLiveFocus();
+    syncLiveFocus(userId);
     persistDurableLiveSession();
     // New session, new phrase: clear the cached pick so the garden draws a
     // fresh one (GardenVisual mounts after this, once phase becomes 'focus').
@@ -705,14 +714,16 @@ export default function FocusTimer({
   }
 
   function handlePause() {
+    if (!readStoredSession(userId)) return;
     if (intervalRef.current) clearInterval(intervalRef.current);
     sessionStorage.setItem(SESSION_PAUSED_AT_KEY, String(Date.now()));
-    syncLiveFocus();
+    syncLiveFocus(userId);
     persistDurableLiveSession();
     setPhase("paused");
   }
 
   function handleResume() {
+    if (!readStoredSession(userId)) return;
     const pausedAtRaw = sessionStorage.getItem(SESSION_PAUSED_AT_KEY);
     if (pausedAtRaw) {
       const prevTotal = Number(
@@ -723,39 +734,45 @@ export default function FocusTimer({
         String(prevTotal + Math.max(0, Date.now() - Number(pausedAtRaw))),
       );
       sessionStorage.removeItem(SESSION_PAUSED_AT_KEY);
-      syncLiveFocus();
+      syncLiveFocus(userId);
       persistDurableLiveSession();
     }
     setPhase("focus");
   }
 
   function handleQuitRequest() {
-    if (intervalRef.current) clearInterval(intervalRef.current);
-    sessionStorage.setItem(SESSION_PAUSED_AT_KEY, String(Date.now()));
-    syncLiveFocus();
-    persistDurableLiveSession();
-    setPhase("paused");
+    const s = readStoredSession(userId);
+    if (!s || showQuitConfirm) return;
+    const android = Capacitor.getPlatform() === "android";
+    resumeAfterQuitRef.current = !android || !s.paused;
+    if (!android || !s.paused) handlePause();
+    setQuitSaveError(false);
     setShowQuitConfirm(true);
   }
 
   function handleQuitConfirm(yes: boolean) {
-    setShowQuitConfirm(false);
-    if (yes) {
-      const s = readStoredSession();
-      const elapsedSeconds = s
-        ? Math.max(0, Math.round(s.elapsedMs / 1000))
-        : Math.max(0, totalFocusSeconds - secondsLeft);
-      clearSessionStorage();
-      setPhase("config");
-      onComplete(
-        elapsedSeconds,
-        sessionSubjectRef.current,
-        false,
-        sessionBreakRef.current,
-      );
-    } else {
-      handleResume();
+    if (!yes) {
+      setShowQuitConfirm(false);
+      if (resumeAfterQuitRef.current) handleResume();
+      return;
     }
+    const s = readStoredSession(userId);
+    if (!s) return;
+    const elapsedSeconds = Math.round(Math.min(s.elapsedMs, s.durationMs) / 1000);
+    const navigate = onComplete(elapsedSeconds, s.subjectTag, false, s.breakMinutes, true, {
+      id: s.id,
+      userId: s.userId,
+      startedAtMs: s.startMs,
+      endedAtMs: s.pausedAtMs ?? Date.now(),
+    });
+    if (!navigate) {
+      setQuitSaveError(true);
+      return;
+    }
+    clearSessionStorage(s.userId, s.id);
+    setShowQuitConfirm(false);
+    setPhase("config");
+    navigate();
   }
 
   useSessionBackGuard(
@@ -846,12 +863,14 @@ export default function FocusTimer({
               <h3 className="mb-2 text-lg font-semibold text-white">
                 End this session?
               </h3>
+              {quitSaveError && <p role="alert">Could not save your session. Try again.</p>}
               <p className="mb-6 text-sm text-slate-400">
                 Your progress so far will still be saved. No pressure — you can
                 always start another.
               </p>
               <div className="flex gap-3">
                 <button
+                  data-android-back-close
                   onClick={() => handleQuitConfirm(false)}
                   className="flex-1 rounded-xl bg-slate-800 py-3 font-medium text-white transition-colors hover:bg-slate-700"
                 >
@@ -965,12 +984,14 @@ export default function FocusTimer({
               <h3 className="text-lg font-semibold text-white mb-2">
                 End this session?
               </h3>
+              {quitSaveError && <p role="alert">Could not save your session. Try again.</p>}
               <p className="text-slate-400 text-sm mb-6">
                 Your progress so far will still be saved. No pressure — you can
                 always start another.
               </p>
               <div className="flex gap-3">
                 <button
+                  data-android-back-close
                   onClick={() => handleQuitConfirm(false)}
                   className="flex-1 py-3 rounded-xl bg-slate-800 text-white font-medium hover:bg-slate-700 transition-colors"
                 >
@@ -1240,12 +1261,14 @@ export default function FocusTimer({
               <h3 className="text-lg font-semibold text-white mb-2">
                 End this session?
               </h3>
+              {quitSaveError && <p role="alert">Could not save your session. Try again.</p>}
               <p className="text-slate-400 text-sm mb-6">
                 Your progress so far will still be saved. No pressure — you can
                 always start another.
               </p>
               <div className="flex gap-3">
                 <button
+                  data-android-back-close
                   onClick={() => handleQuitConfirm(false)}
                   className="flex-1 py-3 rounded-xl bg-slate-800 text-white font-medium hover:bg-slate-700 transition-colors"
                 >
@@ -1567,6 +1590,7 @@ export default function FocusTimer({
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
               {showSubjects && (
                 <div className="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-xl border border-slate-800 bg-slate-900 py-1 shadow-xl">
+                  <button type="button" hidden tabIndex={-1} data-android-back-close onClick={() => setShowSubjects(false)} />
                   {subjectOptions.length === 0 ? (
                     <p className="px-4 py-2 text-xs text-slate-500">
                       No subjects yet. Add one in Settings.
@@ -1625,6 +1649,7 @@ export default function FocusTimer({
               <div className="mt-4 flex justify-end gap-2">
                 <button
                   type="button"
+                  data-android-back-close
                   onClick={() => setSubjectInfoOpen(false)}
                   className="h-10 rounded-xl px-3 text-xs font-bold text-stone-400 hover:text-white"
                 >

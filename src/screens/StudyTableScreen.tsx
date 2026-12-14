@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
-import { fetchCirclePresence, type CirclePresenceStatus } from '@/lib/presence';
+import { derivePresenceStatus, fetchCirclePresence, type CirclePresenceStatus, type PresenceRow } from '@/lib/presence';
 import { readLocalFocusState, type LocalFocusState } from '@/lib/localSession';
 import { resolveAvatarCharacter } from '@/lib/character';
 import { setImmersiveStage } from '@/lib/systemBars';
@@ -265,11 +265,12 @@ async function fetchCircleFriends(userId: string): Promise<CircleFriend[]> {
 
 export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: StudyTableScreenProps) {
   const { profile, session } = useAuth();
+  const userId = session?.user.id;
   const [friends, setFriends] = useState<CircleFriend[] | null>(null);
   // Study-table choice: null = never chosen (fallback order).
   const [seatIds, setSeatIds] = useState<string[] | null>(null);
   const [statuses, setStatuses] = useState<Record<string, CirclePresenceStatus>>({});
-  const [ownState, setOwnState] = useState<LocalFocusState>(() => readLocalFocusState());
+  const [ownState, setOwnState] = useState<LocalFocusState>(() => readLocalFocusState(userId));
   const openBookTransforms = OPEN_BOOK_TRANSFORMS;
 
   useEffect(() => {
@@ -305,16 +306,29 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
     if (!friendIdsKey) return;
     const ids = friendIdsKey.split(',');
     let cancelled = false;
+    let requested = 0;
+    let applied = 0;
+    let lastRows: PresenceRow[] = [];
+    const updateStatuses = () => {
+      const current = Object.fromEntries(lastRows.map((row) => [row.user_id, derivePresenceStatus(row)]));
+      setStatuses((prev) => sameStatuses(prev, current) ? prev : current);
+    };
     const tick = async () => {
       if (document.hidden) return;
+      updateStatuses();
+      const request = ++requested;
       const [result, latestFriends] = await Promise.all([
         fetchCirclePresence(ids),
-        session
-          ? fetchCircleFriends(session.user.id).catch(() => null)
+        userId
+          ? fetchCircleFriends(userId).catch(() => null)
           : Promise.resolve(null),
       ]);
-      if (!cancelled) {
-        setStatuses((prev) => (sameStatuses(prev, result) ? prev : result));
+      if (!cancelled && request > applied) {
+        if (result !== null) {
+          applied = request;
+          lastRows = result;
+        }
+        updateStatuses();
         // Refresh profiles too: a friend may change character while this table
         // is open, and everyone should see the new avatar on the next poll.
         if (latestFriends) {
@@ -333,11 +347,11 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [friendIdsKey, session]);
+  }, [friendIdsKey, userId]);
 
   // Own seat mirrors the local session state driving the flip-clock — never polled.
   useEffect(() => {
-    const read = () => setOwnState(readLocalFocusState());
+    const read = () => setOwnState(readLocalFocusState(userId));
     const timer = setInterval(read, OWN_STATE_POLL_MS);
     const onVisibility = () => {
       if (!document.hidden) read();
@@ -347,7 +361,7 @@ export default function StudyTableScreen({ onBack, backLabel = 'Circle' }: Study
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [userId]);
 
   // Stable identity: the 3D scene's memos key off these objects, so a fresh
   // literal on every polling render used to re-render the whole scene graph.
