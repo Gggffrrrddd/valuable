@@ -15,6 +15,7 @@ import { MIN_BREAK_MINUTES, clampBreakMinutes } from "./timerLimits";
 export const DURABLE_SESSION_KEY = "valuable-live-session:v1";
 
 export interface DurableLiveSession {
+  id: string;
   userId: string;
   startMs: number;
   durationMs: number;
@@ -30,7 +31,7 @@ export interface DurableLiveSession {
   savedAtMs: number;
 }
 
-export type DurableSessionInput = Omit<DurableLiveSession, "savedAtMs">;
+export type DurableSessionInput = Omit<DurableLiveSession, "savedAtMs" | "id">;
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -56,7 +57,10 @@ export function writeDurableLiveSession(input: DurableSessionInput): void {
     ) {
       return;
     }
+    const previous = readDurableLiveSession();
     const value: DurableLiveSession = {
+      id: previous?.startMs === input.startMs && previous.userId === input.userId
+        ? previous.id : crypto.randomUUID(),
       userId: input.userId,
       startMs: input.startMs,
       durationMs: input.durationMs,
@@ -86,7 +90,12 @@ export function readDurableLiveSession(): DurableLiveSession | null {
     if (typeof v.userId !== "string" || !v.userId) return null;
     if (!isFiniteNumber(v.startMs) || v.startMs <= 0) return null;
     if (!isFiniteNumber(v.durationMs) || v.durationMs <= 0) return null;
+    if (typeof v.id !== "string") {
+      v.id = crypto.randomUUID();
+      window.localStorage.setItem(DURABLE_SESSION_KEY, JSON.stringify(v));
+    }
     return {
+      id: v.id as string,
       userId: v.userId,
       startMs: v.startMs,
       durationMs: v.durationMs,

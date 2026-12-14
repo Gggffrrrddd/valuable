@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Capacitor } from "@capacitor/core";
 export const TIMER_HISTORY_STATE = "timer-session";
 
 export function pushTimerHistory() {
@@ -36,7 +37,7 @@ export function useSessionBackGuard(
   onBackRef.current = onBack;
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || Capacitor.getPlatform() === "android") return;
     pushTimerHistory();
     const onPopState = () => {
       pushTimerHistory();

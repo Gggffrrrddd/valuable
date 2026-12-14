@@ -1391,6 +1391,14 @@ button .butterfly-constellation {
 }
 
 @media (pointer: coarse) and (orientation: portrait) and (max-width: 1023.5px) {
+  html.native-landscape-stage .mob-sim.mob-sim {
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100dvh;
+    transform: none;
+    animation: none;
+  }
   /* Generic rotated stage for every focus timer (rotation lives here only). */
   .mob-sim.mob-sim {
     top: 50%;

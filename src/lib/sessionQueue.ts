@@ -47,6 +47,7 @@ export interface QueuedSession {
 }
 
 export interface SessionQueueInput {
+  id?: string;
   userId: string;
   subjectTag: string | null;
   durationSeconds: number;
@@ -174,7 +175,7 @@ export function enqueueSession(input: SessionQueueInput): QueuedSession {
       ? requestedStart
       : Math.max(0, endedMs - Math.max(0, input.durationSeconds) * 1000);
   const entry: QueuedSession = {
-    id: createId(),
+    id: input.id ?? createId(),
     userId: input.userId,
     subjectTag: input.subjectTag,
     startedAt: new Date(startedMs).toISOString(),
@@ -189,7 +190,7 @@ export function enqueueSession(input: SessionQueueInput): QueuedSession {
     tz: normalizeTz(input.tz ?? deviceTimeZone()),
   };
   const entries = readQueue();
-  entries.push(entry);
+  if (!entries.some((item) => item.id === entry.id)) entries.push(entry);
   writeQueue(entries);
   return entry;
 }

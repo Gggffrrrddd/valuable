@@ -18,12 +18,19 @@ import { App as CapacitorApp } from "@capacitor/app";
 interface ImmersiveBarsPlugin {
   enter(): Promise<void>;
   exit(): Promise<void>;
+  exitHint(): Promise<void>;
 }
 
 const ImmersiveBars = registerPlugin<ImmersiveBarsPlugin>("ImmersiveBars");
+export function showExitHint(): void { void ImmersiveBars.exitHint(); }
 
 let immersive = false;
 let initialised = false;
+let pendingBars = Promise.resolve();
+
+function queueBars(): void {
+  pendingBars = pendingBars.then(() => applyBars(immersive));
+}
 
 function isNative(): boolean {
   try {
@@ -63,14 +70,14 @@ export function initSystemBars(): void {
   initialised = true;
   try {
     void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
-      if (isActive) void applyBars(immersive);
+      if (isActive) queueBars();
     });
   } catch (e) {
     console.warn("appStateChange listener failed", e);
   }
   try {
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) void applyBars(immersive);
+      if (!document.hidden) queueBars();
     });
   } catch (e) {
     console.warn("visibilitychange listener failed", e);
@@ -83,5 +90,8 @@ export function initSystemBars(): void {
  */
 export function setImmersiveStage(on: boolean): void {
   immersive = on;
-  void applyBars(on);
+  if (Capacitor.getPlatform() === "android") {
+    document.documentElement.classList.toggle("native-landscape-stage", on);
+  }
+  queueBars();
 }

@@ -764,6 +764,15 @@ export default function FocusTimer({
     (open) => (open ? handleQuitConfirm(false) : handleQuitRequest()),
   );
 
+  const nativeBackRef = useRef<() => void>(() => undefined);
+  nativeBackRef.current = () => showQuitConfirm ? handleQuitConfirm(false) : handleQuitRequest();
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== "android") return;
+    const onBack = () => nativeBackRef.current();
+    window.addEventListener("valuable-native-session-back", onBack);
+    return () => window.removeEventListener("valuable-native-session-back", onBack);
+  }, []);
+
   const progress =
     activeDurationSeconds > 0
       ? Math.min(1, 1 - secondsLeft / activeDurationSeconds)

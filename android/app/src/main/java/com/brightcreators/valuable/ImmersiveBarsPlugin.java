@@ -1,8 +1,10 @@
 package com.brightcreators.valuable;
 
 import android.os.Build;
+import android.content.pm.ActivityInfo;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.Toast;
 
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -26,6 +28,14 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  */
 @CapacitorPlugin(name = "ImmersiveBars")
 public class ImmersiveBarsPlugin extends Plugin {
+
+    @PluginMethod
+    public void exitHint(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            Toast.makeText(getContext(), "Press back again to exit", Toast.LENGTH_SHORT).show();
+            call.resolve();
+        });
+    }
 
     private WindowInsetsControllerCompat controller() {
         Window window = getActivity().getWindow();
@@ -51,6 +61,7 @@ public class ImmersiveBarsPlugin extends Plugin {
     public void enter(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             try {
+                getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                 Window window = getActivity().getWindow();
                 WindowInsetsControllerCompat controller = controller();
                 // Hiding the bars alone does not reclaim their space: with
@@ -76,6 +87,7 @@ public class ImmersiveBarsPlugin extends Plugin {
     public void exit(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             try {
+                getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                 Window window = getActivity().getWindow();
                 WindowInsetsControllerCompat controller = controller();
                 // Back to the normal inset layout before the bars return, so no

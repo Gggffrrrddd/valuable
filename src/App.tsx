@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import { AuthProvider, useAuth } from "@/lib/auth";
-import { initSystemBars } from "@/lib/systemBars";
+import { initSystemBars, showExitHint } from "@/lib/systemBars";
 import { restoreAfterSession } from "@/lib/focusDnd";
-import { readDurableLiveSession } from "@/lib/durableSession";
+import { readDurableLiveSession, writeDurableLiveSession } from "@/lib/durableSession";
 import {
   SESSION_BREAK_KEY,
   SESSION_DURATION_KEY,
@@ -258,22 +258,72 @@ function AppContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
-  // Android hardware back: route through the same history/popstate pipeline so
-  // live-session guarding, section back, and the home exit all keep one owner.
+  const lastExitBack = useRef(0);
+  const previousTabs = useRef<Tab[]>([]);
+  const lastTab = useRef(tab);
+  const pendingSessionBack = useRef(false);
+  const backUser = useRef<string | null>(null);
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== "android") return;
+    const id = session?.user.id ?? null;
+    if (backUser.current !== id) {
+      backUser.current = id;
+      previousTabs.current = [];
+      lastTab.current = "home";
+      setTab("home");
+      setScreen("tab");
+    }
+  }, [session?.user.id]);
+  useEffect(() => {
+    if (lastTab.current !== tab) {
+      previousTabs.current.push(lastTab.current);
+      lastTab.current = tab;
+    }
+  }, [tab]);
+  useEffect(() => {
+    if (screen === "timer" && pendingSessionBack.current) {
+      pendingSessionBack.current = false;
+      window.setTimeout(() => window.dispatchEvent(new Event("valuable-native-session-back")), 100);
+    }
+  }, [screen]);
+
+  // One Android listener owns hardware and gesture back; browser history stays web-only.
   useEffect(() => {
     if (Capacitor.getPlatform() !== "android") return;
     let disposed = false;
     let handle: { remove: () => Promise<void> } | undefined;
-    void CapacitorApp.addListener("backButton", ({ canGoBack }) => {
-      if (screen === "tab" && tab === "home") {
-        void CapacitorApp.minimizeApp();
+    void CapacitorApp.addListener("backButton", () => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'))
+        .filter((el) => el.getClientRects().length > 0);
+      const dialog = dialogs[dialogs.length - 1];
+      if (dialog) {
+        const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"));
+        const close = buttons.find((b) => /close|cancel|back|skip|keep going/i.test(`${b.getAttribute("aria-label") || ""} ${b.textContent || ""}`));
+        if (close) close.click();
+        else dialog.parentElement?.click();
         return;
       }
-      if (canGoBack) {
-        window.history.back();
+      if (menuOpen) { setMenuOpen(false); return; }
+      if (accountMenuOpen) { setAccountMenuOpen(false); return; }
+      if (readStoredSession()) {
+        if (screen === "table") {
+          pendingSessionBack.current = true;
+          setTableFromTimer(false);
+          setScreen("timer");
+        } else {
+          window.dispatchEvent(new Event("valuable-native-session-back"));
+        }
         return;
       }
-      void CapacitorApp.minimizeApp();
+      if (screen !== "tab") { setScreen("tab"); return; }
+      if (tab !== "home") {
+        const previous = previousTabs.current.pop() ?? "home";
+        lastTab.current = previous;
+        setTab(previous);
+        return;
+      }
+      if (Date.now() - lastExitBack.current < 2000) void CapacitorApp.exitApp();
+      else { lastExitBack.current = Date.now(); showExitHint(); }
     }).then((listener) => {
       if (disposed) void listener.remove();
       else handle = listener;
@@ -282,7 +332,7 @@ function AppContent() {
       disposed = true;
       void handle?.remove();
     };
-  }, [screen, tab]);
+  }, [screen, tab, menuOpen, accountMenuOpen]);
 
   // History reconcile: exactly one slot above home. Entering a section
   // swaps the slot (replace); entering from home pushes it. Home collapses
@@ -312,6 +362,24 @@ function AppContent() {
   // study tables can see them. Skips beats while the tab is hidden.
   const userId = session?.user.id;
 
+  // Record the last foreground observation even while the study table is open.
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== "android" || !userId) return;
+    const beat = () => {
+      if (document.hidden) return;
+      const s = readStoredSession();
+      if (!s) return;
+      writeDurableLiveSession({ userId, startMs: s.startMs, durationMs: s.durationMs,
+        pausedAtMs: s.pausedAtMs, pausedTotalMs: s.pausedTotalMs,
+        subjectTag: s.subjectTag, breakMinutes: s.breakMinutes,
+        paintingIndex: readDurableLiveSession()?.paintingIndex });
+    };
+    beat();
+    const timer = setInterval(beat, 10000);
+    document.addEventListener("visibilitychange", beat);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", beat); };
+  }, [userId]);
+
   /**
    * A2/A6 (native only — a web tab keeps its own sessionStorage, so there is
    * nothing to recover and nothing to clear).
@@ -335,6 +403,25 @@ function AppContent() {
     const durable = readDurableLiveSession();
     if (!durable) {
       clearLiveFocus();
+      return;
+    }
+
+    if (Capacitor.getPlatform() === "android") {
+      if (durable.userId !== userId) return;
+      const last = Math.max(durable.startMs, durable.savedAtMs);
+      const effectiveEnd = Math.min(last, durable.pausedAtMs ?? last);
+      const elapsed = Math.max(0, Math.min(durable.durationMs,
+        effectiveEnd - durable.startMs - durable.pausedTotalMs));
+      const seconds = Math.floor(elapsed / 1000);
+      if (seconds >= 10) {
+        enqueueSession({ id: durable.id, userId, subjectTag: durable.subjectTag,
+          durationSeconds: seconds, completedFully: elapsed >= durable.durationMs,
+          startedAt: new Date(durable.startMs).toISOString(),
+          endedAt: new Date(effectiveEnd).toISOString() });
+        void flushSessionQueue(userId);
+      }
+      clearSessionStorage();
+      setScreen("tab");
       return;
     }
 
