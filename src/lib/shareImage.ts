@@ -1,248 +1,239 @@
 import { Capacitor } from '@capacitor/core';
 import type { Stats } from './stats';
 import { shareImageNative } from './nativeShare';
+import { smoothPath, type TrendMode } from './statsTrend';
 
 export type ShareType = 'full' | 'streak' | 'milestone' | 'weekly';
-
-export interface ShareMilestone {
-  id: string;
-  title: string;
-  description: string;
-  unlocked: boolean;
-  icon: string;
-}
+export type ShareMilestone = Stats['milestones'][number];
 
 export interface ShareData {
   type: ShareType;
-  stats?: Stats; // the whole stats object
+  stats: Stats;
   milestone?: ShareMilestone;
+  trendMode?: TrendMode;
+  range?: 30 | 90;
 }
 
-export async function generateShareImage(data: ShareData): Promise<void> {
+const lime = '#c5fa64';
+const white = '#f7f8f1';
+const muted = '#b2bbae';
+const gold = '#ffda96';
+const blue = '#60a5fa';
+
+function duration(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+function days(count: number) {
+  return `${count} ${count === 1 ? 'day' : 'days'}`;
+}
+
+function drawCard({ type, stats, milestone, trendMode = 'line', range = 30 }: ShareData) {
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  const stats = data.stats;
-  if (!ctx || !stats) return;
+  canvas.width = 1080;
+  canvas.height = type === 'full' ? 1920 : 1080;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('Image rendering unavailable');
 
-  // Crispness without an oversized canvas. On Android the WebView encodes the
-  // PNG on the JS thread: 2x on a 1080x1920 card is 8.3 megapixels (~2-4 s).
-  // 1.5x is still 1620x2880 (above any share target) with 44% fewer pixels,
-  // and JPEG keeps both the encode and the base64 bridge payload small.
-  let native = false;
-  try {
-    native = Capacitor.isNativePlatform();
-  } catch {
-    native = false;
+  const text = (value: string, x: number, y: number, size: number,
+    color = white, width = 936, align: CanvasTextAlign = 'left', weight = 700) => {
+    const font = (px: number) => `${weight} ${px}px "DM Sans", system-ui, sans-serif`;
+    ctx.font = font(size);
+    const measured = ctx.measureText(value).width;
+    if (measured > width) {
+      ctx.font = font(Math.max(30, Math.floor(size * width / measured)));
+      if (ctx.measureText(value).width > width) {
+        const chars = Array.from(value).slice(0, 80);
+        while (chars.length && ctx.measureText(chars.join('') + '…').width > width) chars.pop();
+        value = chars.join('') + '…';
+      }
+    }
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.fillText(value, x, y);
+  };
+  const box = (x: number, y: number, w: number, h: number, radius: number, color: string) => {
+    if (w <= 0 || h <= 0) return;
+    const r = Math.min(radius, w / 2, h / 2);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.fill();
+  };
+  const background = ctx.createLinearGradient(0, 0, 700, canvas.height);
+  background.addColorStop(0, '#1e2b1c');
+  background.addColorStop(0.45, '#101510');
+  background.addColorStop(1, '#0b0e0c');
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Draw the timer mark and dial directly so sharing never waits for assets.
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 60; i++) {
+    const angle = i * Math.PI / 30;
+    const radius = i % 5 ? 248 : 218;
+    ctx.strokeStyle = i % 5 ? '#344434' : '#59704b';
+    ctx.lineWidth = i % 5 ? 4 : 8;
+    ctx.beginPath();
+    ctx.moveTo(1030 + Math.cos(angle) * radius, 40 + Math.sin(angle) * radius);
+    ctx.lineTo(1030 + Math.cos(angle) * 269, 40 + Math.sin(angle) * 269);
+    ctx.stroke();
   }
-  const dpr = native ? 1.5 : 2;
-  const mime = native ? 'image/jpeg' : 'image/png';
-  const ext = native ? 'jpg' : 'png';
-  const w = 1080;
-  let h = 1080; // Default square for individual cards
-
-  if (data.type === 'full') {
-    h = 1920; // vertical format
-  }
-
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  ctx.scale(dpr, dpr);
-
-  // Background (Dark Goldish/Slate)
-  ctx.fillStyle = '#0f172a'; // slate-900 equivalent
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle gradient
-  const grad = ctx.createLinearGradient(0, 0, w, h);
-  grad.addColorStop(0, '#1e293b'); // slate-800
-  grad.addColorStop(1, '#020617'); // slate-950
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-
-  // Decorative gold accents
-  ctx.fillStyle = 'rgba(246, 227, 186, 0.05)';
+  box(72, 76, 67, 67, 34, lime);
+  ctx.strokeStyle = '#1b2414';
+  ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.arc(w, 0, w / 2, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.arc(105, 113, 16, 0, Math.PI * 2);
+  ctx.moveTo(100, 90);
+  ctx.lineTo(110, 90);
+  ctx.moveTo(105, 113);
+  ctx.lineTo(113, 106);
+  ctx.stroke();
+  text('Valuable.', 155, 126, 49);
 
-  ctx.fillStyle = '#ffffff';
-  ctx.textAlign = 'center';
-
-  if (data.type === 'streak') {
-    ctx.font = 'bold 80px system-ui, sans-serif';
-    ctx.fillStyle = '#f6e3ba'; // gold
-    ctx.fillText('ðŸ”¥ Current Streak', w / 2, h / 2 - 80);
-    
-    ctx.font = 'bold 240px system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(`${stats.currentStreak}`, w / 2, h / 2 + 80);
-    
-    ctx.font = 'bold 60px system-ui, sans-serif';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText('Days on Valuable', w / 2, h / 2 + 180);
-
-  } else if (data.type === 'milestone' && data.milestone) {
-    const badgeEmoji = data.milestone.icon === 'flame' ? 'ðŸ”¥'
-      : data.milestone.icon === 'hourglass' ? 'â³'
-      : data.milestone.icon === 'check' ? 'âœ…'
-      : data.milestone.icon === 'star' ? 'â­'
-      : 'ðŸ†';
-    ctx.font = '100px system-ui, sans-serif';
-    ctx.fillText(badgeEmoji, w / 2, h / 2 - 120);
-
-    ctx.font = 'bold 70px system-ui, sans-serif';
-    ctx.fillStyle = '#f6e3ba';
-    ctx.fillText('Just hit a milestone!', w / 2, h / 2);
-
-    ctx.font = 'bold 100px system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(data.milestone.title, w / 2, h / 2 + 140);
-
-    ctx.font = 'bold 44px system-ui, sans-serif';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText('on Valuable', w / 2, h / 2 + 230);
-  } else if (data.type === 'weekly') {
-    ctx.font = 'bold 80px system-ui, sans-serif';
-    ctx.fillStyle = '#f6e3ba';
-    ctx.fillText('This Week\'s Focus', w / 2, h / 2 - 100);
-
-    const hours = Math.floor(stats.weekMinutes / 60);
-    const mins = stats.weekMinutes % 60;
-    
-    ctx.font = 'bold 200px system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(`${hours}h ${mins}m`, w / 2, h / 2 + 80);
-
-    if (stats.lastWeekMinutes > 0) {
-      const pct = Math.round(((stats.weekMinutes - stats.lastWeekMinutes) / stats.lastWeekMinutes) * 100);
-      ctx.font = 'bold 60px system-ui, sans-serif';
-      ctx.fillStyle = pct >= 0 ? '#4ade80' : '#f87171';
-      ctx.fillText(`${pct >= 0 ? 'â†‘' : 'â†“'} ${Math.abs(pct)}% vs last week`, w / 2, h / 2 + 200);
-    }
-  } else if (data.type === 'full') {
-    // Top banner
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 100px system-ui, sans-serif';
-    ctx.fillStyle = '#f6e3ba';
-    ctx.fillText('My Focus Report', 100, 200);
-
-    // Total hours
-    const totalH = Math.floor(stats.totalMinutes / 60);
-    ctx.font = 'bold 180px system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(`${totalH}h`, 100, 450);
-    ctx.font = 'bold 50px system-ui, sans-serif';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText('Total Focused', 100, 520);
-
-    // Streak
-    ctx.font = 'bold 180px system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(`${stats.currentStreak}d`, w / 2 + 50, 450);
-    ctx.font = 'bold 50px system-ui, sans-serif';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText('Current Streak', w / 2 + 50, 520);
-
-    // Trend chart background
-    ctx.fillStyle = 'rgba(255,255,255,0.02)';
-    ctx.fillRect(100, 700, w - 200, 400);
-
-    // Trend chart line
-    if (stats.last30Days && stats.last30Days.length > 0) {
-      const maxM = Math.max(...stats.last30Days.map((d: { date: string; minutes: number }) => d.minutes), 1);
-      ctx.beginPath();
-      const chartW = w - 200;
-      const chartH = 400;
-      const startX = 100;
-      const startY = 1100;
-      
-      stats.last30Days.forEach((d: { date: string; minutes: number }, i: number) => {
-        const x = startX + (i / (stats.last30Days.length - 1)) * chartW;
-        const y = startY - (d.minutes / maxM) * chartH;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+  const series = range === 90 ? stats.last90Days : stats.last30Days;
+  const peak = Math.max(0, ...series.map(day => day.minutes));
+  const trend = (top: number, height: number) => {
+    const baseline = top + height;
+    const scale = height / Math.max(1, peak);
+    if (trendMode === 'line' && series.length > 1) {
+      const line = new Path2D(smoothPath(series.map(({ minutes }, i) => ({
+        x: 120 + i * 840 / (series.length - 1),
+        y: baseline - minutes * scale,
+      }))));
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = blue;
+      ctx.stroke(line);
+      line.lineTo(960, baseline);
+      line.lineTo(120, baseline);
+      ctx.fillStyle = 'rgba(96,165,250,0.15)';
+      ctx.fill(line);
+    } else {
+      const step = 840 / Math.max(series.length, 1);
+      series.forEach(({ minutes }, index) => {
+        const h = Math.max(5, Math.round(minutes * scale));
+        box(120 + index * step, baseline - h, step * 0.7, h, 10, minutes ? blue : '#39516d');
       });
-      ctx.strokeStyle = '#f6e3ba';
-      ctx.lineWidth = 8;
-      ctx.stroke();
-
-      // fill
-      ctx.lineTo(startX + chartW, startY);
-      ctx.lineTo(startX, startY);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(246, 227, 186, 0.1)';
-      ctx.fill();
     }
+    text(`Last ${range} days`, 120, top + height + 54, 31, muted, 400, 'left', 500);
+    text('Today', 960, top + height + 54, 31, muted, 400, 'right', 500);
+  };
 
-    // Top subjects
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 70px system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText('Top Subjects', 100, 1300);
+  if (type === 'full') {
+    text('MY FOCUS REPORT', 72, 273, 36, lime);
+    text(duration(stats.totalMinutes), 65, 453, 170);
+    text('Total focus time', 75, 521, 42, muted, 900, 'left', 500);
 
-    let sy = 1420;
-    stats.subjects.slice(0, 4).forEach((subj: { name: string; minutes: number; percentage: number }) => {
-      ctx.font = 'bold 50px system-ui, sans-serif';
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillText(subj.name, 100, sy);
-      
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#f6e3ba';
-      ctx.fillText(`${Math.round(subj.percentage)}%`, w - 100, sy);
-      ctx.textAlign = 'left';
+    box(72, 600, 454, 213, 36, lime);
+    text(days(stats.currentStreak), 110, 704, 74, '#16220a', 378);
+    text('Current streak', 110, 767, 36, '#32451c');
+    box(554, 600, 454, 213, 36, '#263026');
+    text(String(stats.sessionsCompleted), 592, 704, 74, white, 378);
+    text('Sessions completed', 592, 767, 36, muted, 378);
 
-      // Bar
-      ctx.fillStyle = 'rgba(255,255,255,0.1)';
-      ctx.fillRect(100, sy + 30, w - 200, 20);
-      ctx.fillStyle = '#f6e3ba';
-      ctx.fillRect(100, sy + 30, (w - 200) * (subj.percentage / 100), 20);
+    box(72, 851, 936, 415, 36, '#192019');
+    text('Daily focus', 120, 935, 48);
+    text('Peak  ·  ' + duration(peak), 960, 934, 34, muted, 360, 'right', 500);
+    trend(985, 180);
 
-      sy += 120;
+    text(stats.subjects.length ? 'Top subjects' : 'Highlights', 72, 1380, 56);
+    const subjects = stats.subjects.slice(0, 4);
+    if (!subjects.length) {
+      text('This week', 72, 1492, 40, muted);
+      text(duration(stats.weekMinutes), 1008, 1492, 46, lime, 510, 'right');
+      text('Longest streak', 72, 1600, 40, muted);
+      text(days(stats.longestStreak), 1008, 1600, 46, gold, 510, 'right');
+    }
+    subjects.forEach(({ name, percentage, minutes }, index) => {
+      const y = 1470 + index * 110;
+      text(name, 72, y, 40, white, 545);
+      text(duration(minutes), 842, y, 36, muted, 210, 'right', 500);
+      text(Math.round(percentage) + '%', 1008, y, 38, blue, 144, 'right');
+      box(72, y + 24, 936, 13, 7, '#293129');
+      box(72, y + 24, 936 * Math.min(1, percentage / 100), 13, 7, blue);
     });
+  } else if (type === 'milestone') {
+    if (!milestone) throw new Error('Missing milestone');
+    box(414, 225, 252, 252, 126, '#483921');
+    box(438, 249, 204, 204, 102, gold);
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const angle = i * Math.PI / 5 - Math.PI / 2;
+      const r = i % 2 ? 34 : 74;
+      ctx.lineTo(540 + Math.cos(angle) * r, 351 + Math.sin(angle) * r);
+    }
+    ctx.fillStyle = '#3b2b15';
+    ctx.fill();
+    text('MILESTONE UNLOCKED', 540, 613, 38, gold, 936, 'center');
+    text(milestone.title, 540, 770, 114, white, 936, 'center');
+    text(milestone.description, 540, 867, 44, muted, 936, 'center', 500);
+  } else {
+    const weekly = type === 'weekly';
+    text(weekly ? 'THIS WEEK’S FOCUS' : 'CURRENT STREAK', 72, 305, 38, lime);
+    text(weekly ? duration(stats.weekMinutes) : days(stats.currentStreak), 65, 490, 170);
+    let detail = 'Last week  ·  ' + duration(stats.lastWeekMinutes);
+    if (stats.lastWeekMinutes > 0) {
+      const change = Math.round((stats.weekMinutes / stats.lastWeekMinutes - 1) * 100);
+      detail = `${change > 0 ? '+' : ''}${change}% vs last week`;
+    }
+    text(weekly ? detail : 'Personal best  ·  ' + days(stats.longestStreak), 75, 580, 46, gold);
+    box(72, 665, 936, 343, 36, '#1c241c');
+    text('Daily focus', 120, 742, 40);
+    trend(786, 116);
   }
+  return canvas;
+}
 
-  // Branding watermark
-  ctx.textAlign = 'center';
-  ctx.font = 'bold 40px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(246, 227, 186, 0.5)';
-  ctx.fillText('VALUABLE', w / 2, h - 60);
+// Each refresh creates a new Stats object. Share only the current snapshot,
+// including when a tap arrives while the background encode is still running.
+const images = new WeakMap<Stats, Map<string, Promise<Blob>>>();
 
-  // Export and Share
-  return new Promise((resolve) => {
-    canvas.toBlob(async (blob) => {
-      if (!blob) { resolve(); return; }
+export function prepareShareImage(data: ShareData): Promise<Blob> {
+  const key = data.type === 'milestone' ? 'milestone-' + data.milestone?.id
+    : `${data.type}-${data.trendMode ?? 'line'}-${data.range ?? 30}`;
+  const cards = images.get(data.stats) ?? new Map<string, Promise<Blob>>();
+  images.set(data.stats, cards);
+  const cached = cards.get(key);
+  if (cached) return cached;
 
-      // Native: the WebView has no Web Share API and ignores anchor/blob
-      // downloads, so the card goes to Android's share sheet instead.
-      if (
-        await shareImageNative(blob, "valuable-stats-" + Date.now() + "." + ext)
-      ) {
-        resolve();
-        return;
-      }
-      
-      const filename = `valuable-stats-${Date.now()}.${ext}`;
-      const file = new File([blob], filename, { type: mime });
-
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({
-            title: 'My Focus Stats',
-            files: [file]
-          });
-        } catch (e) {
-          console.warn('Share canceled or failed', e);
-        }
-      } else {
-        // Fallback download
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(url);
-      }
-      resolve();
-    }, mime, native ? 0.95 : undefined);
+  const image = new Promise<Blob>((resolve, reject) => {
+    const canvas = drawCard(data);
+    canvas.toBlob(blob => {
+      canvas.width = canvas.height = 0;
+      if (blob) resolve(blob);
+      else reject(new Error('Image encoding failed'));
+    }, Capacitor.isNativePlatform() ? 'image/jpeg' : 'image/png', 0.93);
+  }).catch(error => {
+    cards.delete(key);
+    throw error;
   });
+  cards.set(key, image);
+  return image;
+}
+
+export async function generateShareImage(data: ShareData) {
+  const blob = await prepareShareImage(data);
+  const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
+  const filename = `valuable-stats-${Date.now()}.${ext}`;
+  if (await shareImageNative(blob, filename)) return;
+  const file = new File([blob], filename, { type: blob.type });
+  if (navigator.share && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ title: 'My Focus Stats', files: [file] });
+      return;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

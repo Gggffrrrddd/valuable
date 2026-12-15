@@ -20,11 +20,11 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /**
- * Share a generated PNG through the native share sheet.
+ * Share a generated image through the native share sheet.
  *
  * The Android WebView has no Web Share API (navigator.share is undefined) and
  * ignores anchor/blob downloads, which is why the stats card never left the
- * app. Writing the PNG to the app cache and handing the file URI to the
+ * app. Writing the image to the app cache and handing the file URI to the
  * Capacitor share plugin opens Android's own chooser instead.
  *
  * Returns false when this is not native (the caller keeps the web path), and
@@ -40,11 +40,11 @@ export async function shareImageNative(
     return false;
   }
   try {
-    const [{ Filesystem, Directory }, { Share }] = await Promise.all([
+    const [{ Filesystem, Directory }, { Share }, data] = await Promise.all([
       import("@capacitor/filesystem"),
       import("@capacitor/share"),
+      blobToBase64(blob),
     ]);
-    const data = await blobToBase64(blob);
     const saved = await Filesystem.writeFile({
       path: filename,
       data,
@@ -59,9 +59,7 @@ export async function shareImageNative(
     });
     return true;
   } catch (e) {
-    // Cancelling the chooser lands here too; either way the card is already in
-    // the app cache and there is nothing else to fall back to on native.
-    console.warn("Native share cancelled or failed:", e);
-    return true;
+    if (e instanceof Error && /share cancel+ed/i.test(e.message)) return true;
+    throw e;
   }
 }
