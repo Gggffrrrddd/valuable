@@ -1,4 +1,5 @@
 import { smoothPath, type TrendMode } from "@/lib/statsTrend";
+import { Capacitor } from "@capacitor/core";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { fetchStats, readOfflineStats, type Stats } from "@/lib/stats";
@@ -359,7 +360,7 @@ export default function StatsScreen({
   const [shareError, setShareError] = useState(false);
   const shareLocked = isFeatureLocked("share_report", config.flags, isPremium);
   useEffect(() => {
-    if (!stats || shareLocked) return;
+    if (!stats || shareLocked || !Capacitor.isNativePlatform()) return;
     // Let the first Stats paint finish before drawing the largest card.
     const timer = window.setTimeout(() => {
       void prepareShareImage({ type: "full", stats, trendMode, range }).catch(() => {
@@ -394,7 +395,11 @@ export default function StatsScreen({
         setLoadError(null);
       } catch (e) {
         console.error("Stats error:", e);
-        if (!isNetworkError(e) || cancelled) return;
+        if (cancelled) return;
+        if (!isNetworkError(e)) {
+          setLoadError("Couldn’t load your stats. Try opening Performance again.");
+          return;
+        }
         // Network died: fall back to the last snapshot on this phone, with
         // any sessions still waiting in the queue merged in.
         const cached = readOfflineStats(userId);

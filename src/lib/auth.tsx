@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { Capacitor } from "@capacitor/core";
 import {
   guardWebSignOut,
   supabase,
@@ -141,15 +140,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.error("Profile load error:", error.message);
       return null;
     }
-    // A transient empty response must not turn an authenticated Android user
-    // into an apparent sign-out during the periodic profile refresh.
-    if (!data && Capacitor.getPlatform() === "android") {
+    // A transient empty response must not replace the active account's
+    // already loaded profile during a refresh.
+    if (!data) {
       console.warn("Profile is temporarily unavailable");
       return null;
     }
-    setProfile(data as Profile | null);
-    if (data) writeUserCache(userId, "profile", data as Profile);
-    return data as Profile | null;
+    setProfile(data as Profile);
+    writeUserCache(userId, "profile", data as Profile);
+    return data as Profile;
   }
 
   useEffect(() => {

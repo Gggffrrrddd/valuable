@@ -662,7 +662,6 @@ function AppContent() {
   }
 
   if (!profile) {
-    if (Capacitor.getPlatform() !== "android") return <AuthScreen />;
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#090b0a] p-6 text-stone-200">
         <div className="max-w-sm text-center">
